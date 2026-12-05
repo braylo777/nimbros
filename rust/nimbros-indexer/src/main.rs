@@ -21,6 +21,7 @@ const BACKFILL_PAGES: u32 = 40; // ~2,000 swaps of history at start-up
 async fn main() {
     let port: u16 = std::env::var("PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(8787);
     let db = std::env::var("INDEXER_DB").unwrap_or_else(|_| "nimbros-indexer.db".into());
+    install_pq_tls();
     let client = reqwest::Client::builder().timeout(Duration::from_secs(10)).user_agent("nimbros-indexer/0.1").build().expect("http client");
     let app = Arc::new(api::App {
         store: Mutex::new(store::Store::open(&db).expect("open database")),
@@ -76,4 +77,21 @@ async fn main() {
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await.expect("bind");
     eprintln!("nimbros-indexer listening on :{port}");
     axum::serve(listener, api::router(app)).await.expect("serve");
+}
+
+/// Install the aws-lc-rs TLS provider once. Its first key-exchange group is the
+/// hybrid post-quantum X25519MLKEM768 (classical X25519 stays as fallback).
+fn install_pq_tls() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+}
+
+#[cfg(test)]
+mod pq_tls_tests {
+    #[test]
+    fn provider_prefers_hybrid_mlkem() {
+        super::install_pq_tls();
+        let p = rustls::crypto::CryptoProvider::get_default().expect("provider installed");
+        let first = p.kx_groups.first().expect("kx groups").name();
+        assert_eq!(first, rustls::NamedGroup::X25519MLKEM768);
+    }
 }
