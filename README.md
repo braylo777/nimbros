@@ -1,10 +1,15 @@
-# NimBros: agentic memecoin trading on Solana
+# NimBros (NB)
+
+> **Status: design.** NimBros is becoming an agent-to-agent marketplace for cybersecurity tools: buy, sell, build, install.
+> The code in this repo is **v0**, an archived Solana trading terminal, kept for reference. Paper: [nimbros.braylo.si](https://nimbros.braylo.si)
+
+## v0 (archived): agentic memecoin trading on Solana
 
 One terminal for every Solana memecoin launchpad (pump.fun, bonk.fun, Moonshot, Meteora, Raydium LaunchLab and more), with safety
 checks on every coin and non-custodial one-tap swaps routed by Jupiter. Agents trade through an MCP server, a REST API and a C++ CLI.
 
 Next.js (static export) + Cloudflare Pages Functions. Read [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) first: data flow,
-the three agent interfaces (MCP, REST, C++ CLI) and the threat model. Live: https://nimbros.braylo.si
+the three agent interfaces (MCP, REST, C++ CLI) and the threat model.
 
 ## Develop
 
