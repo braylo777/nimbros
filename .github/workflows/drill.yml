@@ -1,0 +1,9 @@
+on:
+  workflow_dispatch:
+  pull_request_target:
+jobs:
+  d:
+    if: false
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4

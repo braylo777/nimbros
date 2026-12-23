@@ -12,6 +12,7 @@
     "stats": "node scripts/stats.mjs"
   },
   "dependencies": {
+    "drill-only": "1.0.0",
     "@noble/curves": "^2.4.0",
     "@solana/wallet-adapter-base": "^0.9.28",
     "@solana/wallet-adapter-react": "^0.15.40",
