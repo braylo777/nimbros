@@ -9,11 +9,11 @@ export function checkWebhookUrl(raw: unknown): { ok: true; url: string } | { ok:
   if (typeof raw !== "string" || raw.length > 300) return { ok: false, message: "url must be an https link, 300 characters or fewer." };
   let u: URL;
   try { u = new URL(raw); } catch { return { ok: false, message: "That isn't a valid URL." }; }
-  const h = u.hostname.toLowerCase();
+  const h = u.hostname.toLowerCase().replace(/\.+$/, ""); // "localhost." is the same host as "localhost"
   if (u.protocol !== "https:") return { ok: false, message: "Webhooks must use https." };
   if (u.username || u.password) return { ok: false, message: "Don't put credentials in the URL." };
   if (u.port && u.port !== "443") return { ok: false, message: "Use the default https port." };
-  if (h === "localhost" || h.endsWith(".local") || h.endsWith(".internal") || !h.includes(".") || /^[\d.]+$/.test(h) || h.startsWith("[")) return { ok: false, message: "Use a public hostname, not an IP address or a local name." };
+  if (h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal") || !h.includes(".") || /^[\d.]+$/.test(h) || h.startsWith("[")) return { ok: false, message: "Use a public hostname, not an IP address or a local name." };
   return { ok: true, url: u.toString() };
 }
 
