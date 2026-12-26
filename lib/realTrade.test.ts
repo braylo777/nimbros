@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { memoryLedger } from "./realLedger.ts";
+import { d1Ledger, memoryLedger, type Ledger, type LedgerRow } from "./realLedger.ts";
+import { newD1 } from "../tests/d1shim.ts";
+import type { D1 } from "./accountStore.ts";
 import { planTrade, type Agent, type Deps } from "./realTrade.ts";
 import { SOL_MINT, type RealConfig } from "./realPolicy.ts";
 
@@ -124,4 +126,61 @@ test("an established coin skips the mint-lock test (but still faces the liquidit
   const q = await planTrade(boom, agent, buy());
   assert.ok(!q.ok && q.code === "BUILD_FAILED" && q.status === 422 && /doesn't hold enough/.test(q.message));
   assert.equal(await boom.ledger.spentUsd(A, 0), 0); // nothing reserved
+});
+
+/* ---- the daily cap is held by one atomic reservation, not by a read followed by a write ---- */
+const ids = () => { let n = 0; return () => `res${n++}`.padEnd(12, "0"); };
+const ledgers: [string, () => Ledger][] = [["memory", memoryLedger], ["SQLite", () => d1Ledger(newD1())]];
+const row = (id: string, usd: number, o: Partial<LedgerRow> = {}): LedgerRow => ({ id, ts: 1_000, agentId: "ag1", address: A, kind: "reserve", usd, detail: {}, ...o });
+
+for (const [name, make] of ledgers) {
+  test(`10 parallel $20 builds under a $75 daily cap give exactly 3 approvals (${name})`, async () => {
+    const d = deps({ ledger: make(), rand: ids() });
+    const plans = await Promise.all(Array.from({ length: 10 }, () => planTrade(d, agent, buy({ amount: "20" }))));
+    assert.equal(d.built, 10); // every build passed the early read, so only the reservation can hold the cap
+    assert.equal(plans.filter((p) => p.ok).length, 3);
+    for (const p of plans) if (!p.ok) {
+      assert.deepEqual([p.status, p.code, p.message], [403, "OVER_DAILY_CAP", "Over the $75 24-hour cap ($60.00 used)."]);
+      assert.ok(!("txBytes" in p) && !("tx" in p)); // a refusal carries no transaction
+    }
+    assert.equal(await d.ledger.spentUsd(A, 0), 60);
+  });
+
+  test(`reserve: exactly the cap fits, one cent more does not, and only this wallet's recent reserve rows count (${name})`, async () => {
+    const l = make();
+    assert.equal(await l.reserve(row("a", 50), 0, 75), true);
+    assert.equal(await l.reserve(row("b", 25.01), 0, 75), false);
+    assert.equal(await l.reserve(row("c", 25), 0, 75), true); // 50 + 25 = 75, exactly the cap
+    assert.equal(await l.reserve(row("d", 0.01), 0, 75), false);
+    assert.equal(await l.spentUsd(A, 0), 75);
+    assert.equal(await l.reserve(row("e", 75, { address: "other" }), 0, 75), true); // another wallet has its own cap
+    assert.equal(await l.reserve(row("f", 75, { ts: 2_000 }), 1_001, 75), true); // the older rows left the window
+    assert.equal(await l.add(row("g", 500, { address: "third", kind: "reported" })), true);
+    assert.equal(await l.reserve(row("h", 75, { address: "third" }), 0, 75), true); // reported rows are not reservations
+    assert.equal(await l.reserve(row("i", 76, { address: "fourth" }), 0, 75), false); // over the cap on its own
+  });
+}
+
+test("reserve writes the full audit row, and a repeated id is refused by the database", async () => {
+  const l = d1Ledger(newD1());
+  const r = row("a", 20, { detail: { side: "buy" } });
+  assert.equal(await l.reserve(r, 0, 75), true);
+  assert.deepEqual((await l.history(A, 5)).map((x) => ({ ...x })), [{ ...r, digest: undefined }]);
+  assert.equal(await l.reserve(r, 0, 75), false);
+  assert.equal(await l.spentUsd(A, 0), 20);
+});
+
+test("a ledger that cannot write approves nothing: 10 builds, 0 approvals", async () => {
+  const good = newD1();
+  // reads work, every write throws: the case where the old code still handed out the transaction
+  const readOnly: D1 = { prepare: (q) => { if (/^\s*INSERT/i.test(q)) throw new Error("D1_ERROR: write failed"); return good.prepare(q); } };
+  const d = deps({ ledger: d1Ledger(readOnly), rand: ids() });
+  const plans = await Promise.all(Array.from({ length: 10 }, () => planTrade(d, agent, buy({ amount: "20" }))));
+  assert.equal(plans.filter((p) => p.ok).length, 0);
+  for (const p of plans) assert.ok(!p.ok && p.status === 403 && p.code === "OVER_DAILY_CAP" && !("txBytes" in p));
+
+  // the whole database is down: the early read throws, so there is no plan at all
+  const down: D1 = { prepare: () => { throw new Error("D1_ERROR: down"); } };
+  const dead = await Promise.allSettled(Array.from({ length: 10 }, () => planTrade(deps({ ledger: d1Ledger(down) }), agent, buy({ amount: "20" }))));
+  assert.equal(dead.filter((x) => x.status === "fulfilled" && x.value.ok).length, 0);
 });
