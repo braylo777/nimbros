@@ -113,6 +113,15 @@ export async function planTrade(d: Deps, agent: Agent, r: TradeReq): Promise<Pla
   if (!plan.ok) return plan;
 
   const reserveId = d.rand().slice(0, 12);
-  await d.ledger.add({ id: reserveId, ts: d.now(), agentId: agent.id, address: r.address as string, kind: "reserve", usd: plan.usd, detail: { side: plan.side, coin: plan.coin, spendRaw: plan.spend, minOutRaw: plan.minOutRaw, impactPct: plan.impactPct } });
+  const address = r.address as string, ts = d.now(), since = ts - 86_400_000;
+  const dailyUsd = d.cfg.allow[address]?.dailyUsd ?? 0;
+  /* The spend read above is only an early refusal: parallel builds can all pass it. This write is what holds the cap, so
+     without it the transaction is not handed out. The 1e-9 is the float tolerance checkRealPolicy uses. */
+  const reserved = await d.ledger.reserve({ id: reserveId, ts, agentId: agent.id, address, kind: "reserve", usd: plan.usd, detail: { side: plan.side, coin: plan.coin, spendRaw: plan.spend, minOutRaw: plan.minOutRaw, impactPct: plan.impactPct } }, since, dailyUsd + 1e-9);
+  if (!reserved) {
+    const spent = await d.ledger.spentUsd(address, since).catch(() => null);
+    const over = spent !== null && spent + plan.usd > dailyUsd + 1e-9;
+    return fail(403, "OVER_DAILY_CAP", over ? `Over the $${dailyUsd} 24-hour cap ($${spent.toFixed(2)} used).` : `Couldn't reserve this trade against the $${dailyUsd} 24-hour cap. Try again.`);
+  }
   return { ...plan, reserveId, guards: ["policy", ...plan.guards] };
 }

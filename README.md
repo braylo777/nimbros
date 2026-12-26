@@ -15,7 +15,7 @@ the three agent interfaces (MCP, REST, C++ CLI) and the threat model.
 
 ```bash
 npm install
-npm test          # 653 offline test cases (node:test; 2026-11-24)
+npm test          # 693 offline test cases (node:test; 2026-12-25)
 npm run build     # static export to ./out
 npx wrangler pages dev out --compatibility-flag=nodejs_compat   # site + /api/* functions on :8788
 ```
@@ -50,6 +50,8 @@ npx wrangler pages deploy out --project-name x-nimbros-si --branch <branch>
 
 ## Docs, tests, stats
 
+- Marketplace design: [docs/DESIGN.md](docs/DESIGN.md) (actors, verbs, threats; not built)
+- Simulation of the gates: [sim/README.md](sim/README.md) (SIMULATED under assumed inputs)
 - Architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - Tests: `npm test` (Node 24), `cargo test --manifest-path rust/Cargo.toml`, C++ CLI self-test via `cmake -S public/cli -B build && ctest --test-dir build`
 - Stats: `npm run stats` writes `public/stats.json` {launchpads, coins_live, vol_24h, as_of}
