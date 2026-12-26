@@ -48,9 +48,14 @@ npx wrangler pages deploy out --project-name x-nimbros-si --branch <branch>
 
 `public/cli/nimbros.cpp` (C++17, libcurl only). `c++ -std=c++17 -O2 nimbros.cpp -lcurl -o nimbros && ./nimbros selftest`.
 
+## Example: a 5-step install check (2026-12-26)
+- **Result:** [market/flow.ts](market/flow.ts) refuses 10 of 10 test attacks and moves $0. The repo has 726 passing tests.
+- **Limit:** there is no marketplace, no user and no payment yet. The dry run compares only what a package says it touches, not what it does.
+- **Next target:** run the package in a sandbox and compare what it really touches.
+
 ## Docs, tests, stats
 
-- Marketplace design: [docs/DESIGN.md](docs/DESIGN.md) (actors, verbs, threats; not built)
+- Marketplace design: [docs/DESIGN.md](docs/DESIGN.md) (actors, verbs, threats; only the install check is built)
 - Simulation of the gates: [sim/README.md](sim/README.md) (SIMULATED under assumed inputs)
 - Architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - Tests: `npm test` (Node 24), `cargo test --manifest-path rust/Cargo.toml`, C++ CLI self-test via `cmake -S public/cli -B build && ctest --test-dir build`
