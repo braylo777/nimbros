@@ -28,7 +28,11 @@ export type Plan =
   | { ok: true; tx: string; txBytes: string; side: "buy" | "sell"; coin: string; spendCoin: string; receiveCoin: string; spendDecimals: number; receiveDecimals: number; spend: string; receive: string; expectedOutRaw: string; minOutRaw: string; usd: number; impactPct: number; gasRaw: string; reserveId: string; guards: string[]; feeBps: number }
   | { ok: false; status: number; code: string; message: string };
 
-const fail = (status: number, code: string, message: string): Plan => ({ ok: false, status, code, message });
+const fail = (status: number, code: string, message: string): Plan & { ok: false } => ({ ok: false, status, code, message });
+const ledgerDown = () => fail(503, "LEDGER_UNAVAILABLE", "The trade ledger is down. No trade was built.");
+/** null = the ledger can't be read. That is not a spend of 0, and it is not the same as over the cap. */
+const readSpent = (d: Deps, address: string, since: number): Promise<number | null> =>
+  d.ledger.spentUsd(address, since).catch((e) => { console.error("real ledger: cannot read the 24-hour spend", e); return null; });
 
 /**
  * The swap itself: validate, price, route, check the coin is safe to touch, build and simulate.
@@ -106,7 +110,8 @@ export async function planTrade(d: Deps, agent: Agent, r: TradeReq): Promise<Pla
     // cheap gates first, then the caps once the dollar size is known
     const pre = checkRealPolicy({ cfg: d.cfg, address, linkedWallet: agent.wallet, usd: 0.01, spentUsd24h: 0 });
     if (!pre.ok) return { ok: false, status: pre.code === "OFF" || pre.code === "KILLED" ? 503 : 403, code: pre.code, message: pre.message };
-    const spent = await d.ledger.spentUsd(address, d.now() - 86_400_000);
+    const spent = await readSpent(d, address, d.now() - 86_400_000);
+    if (spent === null) return ledgerDown();
     const full = checkRealPolicy({ cfg: d.cfg, address, linkedWallet: agent.wallet, usd, spentUsd24h: spent });
     return full.ok ? { ok: true } : { ok: false, status: 403, code: full.code, message: full.message };
   });
@@ -119,9 +124,10 @@ export async function planTrade(d: Deps, agent: Agent, r: TradeReq): Promise<Pla
      without it the transaction is not handed out. The 1e-9 is the float tolerance checkRealPolicy uses. */
   const reserved = await d.ledger.reserve({ id: reserveId, ts, agentId: agent.id, address, kind: "reserve", usd: plan.usd, detail: { side: plan.side, coin: plan.coin, spendRaw: plan.spend, minOutRaw: plan.minOutRaw, impactPct: plan.impactPct } }, since, dailyUsd + 1e-9);
   if (!reserved) {
-    const spent = await d.ledger.spentUsd(address, since).catch((e) => { console.error("real ledger: cannot read the 24-hour spend", e); return null; });
-    const over = spent !== null && spent + plan.usd > dailyUsd + 1e-9;
-    return fail(403, "OVER_DAILY_CAP", over ? `Over the $${dailyUsd} 24-hour cap ($${spent.toFixed(2)} used).` : `Couldn't reserve this trade against the $${dailyUsd} 24-hour cap. Try again.`);
+    const spent = await readSpent(d, address, since);
+    if (spent === null) return ledgerDown();
+    const over = spent + plan.usd > dailyUsd + 1e-9;
+    return fail(403, "OVER_DAILY_CAP", over ? `Over the $${dailyUsd} 24-hour cap ($${spent.toFixed(2)} used).` : `Couldn't reserve this trade against the $${dailyUsd} 24-hour cap. Another trade used the cap, or trading was just stopped.`);
   }
   return { ...plan, reserveId, guards: ["policy", ...plan.guards] };
 }

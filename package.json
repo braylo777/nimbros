@@ -8,7 +8,7 @@
     "start": "next start",
     "lint": "eslint",
     "build:wasm": "cd engine/crates/nimbros-wasm && wasm-pack build --target web --release && cp pkg/nimbros_wasm.js pkg/nimbros_wasm_bg.wasm pkg/nimbros_wasm.d.ts ../../../public/wasm/",
-    "test": "node --test --no-warnings \"lib/**/*.test.ts\" \"tests/**/*.test.ts\"",
+    "test": "node --test --no-warnings \"lib/**/*.test.ts\" \"tests/**/*.test.ts\" \"market/**/*.test.ts\"",
     "stats": "node scripts/stats.mjs"
   },
   "dependencies": {

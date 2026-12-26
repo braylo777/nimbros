@@ -27,7 +27,8 @@ export async function onRequestPost({ request, env }: { request: Request; env: R
       detail: { status: tx.ok ? "SUCCESS" : "FAILURE", changes },
     });
     return json({ ok: true, recorded: ok, status: tx.ok ? "SUCCESS" : "FAILURE", changes });
-  } catch {
+  } catch (e) {
+    console.error("trade report failed", (e as Error)?.message);
     return json({ error: "report failed" }, 500);
   }
 }
