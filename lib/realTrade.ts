@@ -119,7 +119,7 @@ export async function planTrade(d: Deps, agent: Agent, r: TradeReq): Promise<Pla
      without it the transaction is not handed out. The 1e-9 is the float tolerance checkRealPolicy uses. */
   const reserved = await d.ledger.reserve({ id: reserveId, ts, agentId: agent.id, address, kind: "reserve", usd: plan.usd, detail: { side: plan.side, coin: plan.coin, spendRaw: plan.spend, minOutRaw: plan.minOutRaw, impactPct: plan.impactPct } }, since, dailyUsd + 1e-9);
   if (!reserved) {
-    const spent = await d.ledger.spentUsd(address, since).catch(() => null);
+    const spent = await d.ledger.spentUsd(address, since).catch((e) => { console.error("real ledger: cannot read the 24-hour spend", e); return null; });
     const over = spent !== null && spent + plan.usd > dailyUsd + 1e-9;
     return fail(403, "OVER_DAILY_CAP", over ? `Over the $${dailyUsd} 24-hour cap ($${spent.toFixed(2)} used).` : `Couldn't reserve this trade against the $${dailyUsd} 24-hour cap. Try again.`);
   }
