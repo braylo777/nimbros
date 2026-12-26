@@ -49,7 +49,7 @@ npx wrangler pages deploy out --project-name x-nimbros-si --branch <branch>
 `public/cli/nimbros.cpp` (C++17, libcurl only). `c++ -std=c++17 -O2 nimbros.cpp -lcurl -o nimbros && ./nimbros selftest`.
 
 ## Example: a 5-step install check (2026-12-26)
-- **Result:** [market/flow.ts](market/flow.ts) refuses 10 of 10 test attacks and moves $0. The repo has 726 passing tests.
+- **Result:** [market/flow.ts](market/flow.ts) refuses 10 of 10 test attacks and moves $0. The repo has 727 passing tests.
 - **Limit:** there is no marketplace, no user and no payment yet. The dry run compares only what a package says it touches, not what it does.
 - **Next target:** run the package in a sandbox and compare what it really touches.
 

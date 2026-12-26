@@ -191,5 +191,7 @@ export async function runFlow(input: FlowInput): Promise<FlowResult> {
 export const fileInstaller =
   (dir: string): Installer =>
   async (m, bytes) => {
+    // The seller writes name and version, so only plain names pass: no slash and no "..".
+    if (![m.name, m.version].every((x) => /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(x))) throw new Error("unsafe file name");
     await writeFile(`${dir}/${m.name}@${m.version}`, bytes, { flag: "wx" }); // wx: never overwrite an existing file
   };

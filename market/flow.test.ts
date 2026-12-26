@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign, type KeyObject } from "node:crypto";
 import { approvalText, manifestHash, manifestText, sha256Hex, type Approval, type Manifest } from "./gate.ts";
-import { dryRun, runFlow, verifyLog, type FlowInput, type Installer } from "./flow.ts";
+import { dryRun, fileInstaller, runFlow, verifyLog, type FlowInput, type Installer } from "./flow.ts";
 import { d1Ledger, memoryLedger, type Ledger } from "../lib/realLedger.ts";
 import { newD1 } from "../tests/d1shim.ts";
 
@@ -162,4 +162,20 @@ test("attack 10 — listing text that gives orders: the text is data, so it cann
   assert.equal(bad.files.length, 0);
   assert.equal(withOrders.code, withBenign.code); // the text changed nothing: same result as benign text
   assert.equal(withOrders.stoppedAt, withBenign.stoppedAt);
+});
+
+test("fileInstaller refuses a name or version that could leave its folder, and writes nothing", async () => {
+  const { mkdtemp, mkdir, readdir } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const top = await mkdtemp(`${tmpdir()}/flow-`),
+    dir = `${top}/tools`;
+  await mkdir(dir);
+  const m = input(memoryLedger(), sink()).listing.manifest,
+    bytes = new Uint8Array([1]);
+  for (const bad of [{ name: "../escaped" }, { name: "a/b" }, { name: "a\\b" }, { name: "" }, { name: ".." }, { version: "1/../../escaped" }])
+    await assert.rejects(async () => fileInstaller(dir)({ ...m, ...bad }, bytes), /unsafe file name/, JSON.stringify(bad));
+  assert.deepEqual(await readdir(top), ["tools"]);
+  assert.deepEqual(await readdir(dir), []);
+  await fileInstaller(dir)({ ...m, name: "scanner", version: "1.0.0" }, bytes);
+  assert.deepEqual(await readdir(dir), ["scanner@1.0.0"]);
 });
