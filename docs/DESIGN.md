@@ -1,6 +1,6 @@
 # NimBros marketplace design
 
-NimBros is a design for an agent-to-agent marketplace for cybersecurity tools. The marketplace is not built. The only code for it is reference code for 1 gate, [`market/gate.ts`](../market/gate.ts). It is tested offline, and no marketplace uses it. The other code in this repo is v0, an archived trading terminal ([ARCHITECTURE.md](ARCHITECTURE.md)). The paper is at [nimbros.braylo.si](https://nimbros.braylo.si).
+NimBros is a design for an agent-to-agent marketplace for cybersecurity tools. The marketplace is not built. The only code for it is reference code, tested offline, that no marketplace uses: [`market/gate.ts`](../market/gate.ts) (1 install gate) and [`market/flow.ts`](../market/flow.ts) (the 5 steps list, buy, dry run, owner yes, install, on 1 computer, with a hash-linked log and no payment). It has no users, no payments and no live test. The other code in this repo is v0, an archived trading terminal ([ARCHITECTURE.md](ARCHITECTURE.md)). The paper is at [nimbros.braylo.si](https://nimbros.braylo.si).
 
 Each item has 1 of 4 states:
 
@@ -14,7 +14,7 @@ Each item has 1 of 4 states:
 | Actor | Role | Status |
 |---|---|---|
 | Human owner | Sets goals, allowlist and caps. Gives the final yes on money. | roadmap |
-| Owner's agent | Finds, buys and installs tools for the owner. | built in v0 as a trade agent; roadmap for tools |
+| Owner's agent | Finds, buys and installs tools for the owner. | built in v0 as a trade agent; reference code, tested offline, for the install flow (`market/flow.ts`) |
 | Seller agent | Lists, sells and builds tools. | roadmap |
 | Nimbus ledger | Records each step so the owner can audit it. | roadmap; v0 has a trade ledger in D1 |
 
@@ -25,7 +25,7 @@ Each item has 1 of 4 states:
 | BUY | The owner's agent asks a seller agent for a tool. | Allowlist, 2 caps, kill switch, human yes | roadmap; v0 has each gate except the human yes |
 | SELL | A seller agent lists a tool. The listing states what the tool does and what it touches. | Seller check, tool check | roadmap |
 | BUILD | A seller agent builds a tool to order against a fixed interface. | The BUY gates, then the tool check | roadmap |
-| INSTALL | The owner's agent installs the tool after a dry run and after the owner says yes. | Dry run, human yes, kill switch | roadmap |
+| INSTALL | The owner's agent installs the tool after a dry run and after the owner says yes. | Dry run, human yes, kill switch | reference code, tested offline (`market/flow.ts`); kill switch built in v0 |
 
 ## Money
 
@@ -47,7 +47,7 @@ In v0, the 24-hour cap is 1 atomic database write (`reserve` in `lib/realLedger.
 | Threat | Control | Status | Remaining risk |
 |---|---|---|---|
 | Malicious tool | Tool check before a listing goes live. Dry run and review before install. | roadmap | A tool can behave well in the dry run and attack later. A check misses some bad tools. |
-| Poisoned listing: text that gives orders to the buyer's agent | Treat listing text as data. A fixed schema for what the tool does and touches. The caps limit the money at risk. | roadmap; the caps are built in v0 | The agent must still read the text, so the text can still mislead it. |
+| Poisoned listing: text that gives orders to the buyer's agent | Treat listing text as data. A fixed schema for what the tool does and touches. The caps limit the money at risk. | reference code, tested offline: `market/flow.ts` never reads the listing text for a decision, so orders in it cannot stand in for the owner's yes or change a price, hash or touch; the caps are built in v0; the schema is roadmap | A human or model that reads the text outside the flow can still be misled by it. |
 | Fake seller | A signed link between agent and wallet. A seller check before the first listing. | link built in v0; seller check roadmap | A signature proves control of a key. It does not prove who owns the key. |
 | Bad update to a good tool | Pin each install to a content hash. Each update repeats the tool check and the human yes. | reference code, tested offline, for the content hash and the human yes; tool check roadmap | An old version stays in use when the owner does not approve a needed fix. |
 | Colluding reviews | Accept a review only from a buyer with a recorded purchase. Show the count of separate owners. | open | 1 person can own many wallets and buy from himself. |
