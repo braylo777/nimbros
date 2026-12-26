@@ -57,7 +57,7 @@ export const verifyApproval = (a: Approval, sig: string, ownerKey: string): bool
 export async function approveInstall(r: InstallRequest): Promise<Verdict> {
   const { manifest: m, approval: a } = r;
   const no = (code: Refusal): Verdict => ({ ok: false, code });
-  if (!manifestOk(m) || !approvalOk(a)) return no("BAD_INPUT");
+  if (!m || !a || !manifestOk(m) || !approvalOk(a)) return no("BAD_INPUT");
   if (!verifyManifest(m, r.manifestSig)) return no("BAD_MANIFEST_SIG");
   if (!verifyApproval(a, r.approvalSig, r.ownerKey)) return no("BAD_APPROVAL_SIG");
   if (sha256Hex(r.bytes) !== m.sha256) return no("WRONG_BYTES");

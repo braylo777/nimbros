@@ -127,7 +127,7 @@ export async function planTrade(d: Deps, agent: Agent, r: TradeReq): Promise<Pla
     const spent = await readSpent(d, address, since);
     if (spent === null) return ledgerDown();
     const over = spent + plan.usd > dailyUsd + 1e-9;
-    return fail(403, "OVER_DAILY_CAP", over ? `Over the $${dailyUsd} 24-hour cap ($${spent.toFixed(2)} used).` : `Couldn't reserve this trade against the $${dailyUsd} 24-hour cap. Try again.`);
+    return fail(403, "OVER_DAILY_CAP", over ? `Over the $${dailyUsd} 24-hour cap ($${spent.toFixed(2)} used).` : `Couldn't reserve this trade against the $${dailyUsd} 24-hour cap. Another trade used the cap, or trading was just stopped.`);
   }
   return { ...plan, reserveId, guards: ["policy", ...plan.guards] };
 }
