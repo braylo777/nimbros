@@ -19,8 +19,9 @@ const ATA_PROGRAM = new PublicKey("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
 const MAX_PRIORITY_LAMPORTS = 2_000_000;
 
 export async function realConfig(env: RealEnv): Promise<RealConfig> {
-  let killed = false;
-  try { killed = !!(await env.FEEDS?.get("killswitch")); } catch { killed = true; } // if the switch can't be read, assume it is pulled
+  let killed = true; // no database, or the switch can't be read: assume it is pulled
+  try { if (env.DB) killed = (await env.DB.prepare("SELECT 1 AS hit FROM blobs WHERE k = 'killswitch'").first()) !== null; }
+  catch (e) { console.error("kill switch: cannot read it, so trading stops", (e as Error)?.message); }
   const treasuryAddress = isSolAddress(env.TREASURY_ADDRESS) ? env.TREASURY_ADDRESS : "";
   const feeRaw = Number(env.PLATFORM_FEE_BPS ?? FEE_BPS.spot); // the published agent spot rate
   const feeBps = treasuryAddress && Number.isFinite(feeRaw) && feeRaw > 0 ? Math.min(feeRaw, MAX_FEE_BPS) : 0;

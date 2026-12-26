@@ -73,6 +73,7 @@ test("caps use the dollar size, and the daily cap counts what earlier builds alr
   const over = await planTrade(d, agent, buy({ amount: "1" }));
   assert.ok(!over.ok && over.code === "OVER_DAILY_CAP"); // $75 already reserved
   d.now = () => 1_000_000 + 86_400_001; // a day later the window has moved on
+  d.rand = () => "id3".padEnd(12, "0"); // each reservation needs its own id
   assert.ok((await planTrade(d, agent, buy({ amount: "1" }))).ok);
 });
 
@@ -184,3 +185,49 @@ test("a ledger that cannot write approves nothing: 10 builds, 0 approvals", asyn
   const dead = await Promise.allSettled(Array.from({ length: 10 }, () => planTrade(deps({ ledger: d1Ledger(down) }), agent, buy({ amount: "20" }))));
   assert.equal(dead.filter((x) => x.status === "fulfilled" && x.value.ok).length, 0);
 });
+
+test("the kill switch is part of the reserve write: row absent = 1 row, row present = 0 rows", async () => {
+  const db = newD1(), l = d1Ledger(db);
+  assert.equal(await l.reserve(row("a", 20), 0, 75), true);
+  assert.equal((await l.history(A, 5)).length, 1);
+  await db.prepare("INSERT INTO blobs (k, v) VALUES ('killswitch', '1')").run();
+  assert.equal(await l.reserve(row("b", 20), 0, 75), false);
+  assert.equal((await l.history(A, 5)).length, 1);
+  await db.prepare("DELETE FROM blobs WHERE k = 'killswitch'").run();
+  assert.equal(await l.reserve(row("b", 20), 0, 75), true);
+});
+
+test("a ledger that cannot be read gives 503 LEDGER_UNAVAILABLE, not a cap refusal", async () => {
+  const want = [503, "LEDGER_UNAVAILABLE", "The trade ledger is down. No trade was built."];
+  const down: D1 = { prepare: () => { throw new Error("D1_ERROR: down"); } };
+  const early = await planTrade(deps({ ledger: d1Ledger(down) }), agent, buy());
+  assert.ok(!early.ok);
+  assert.deepEqual([early.status, early.code, early.message], want);
+
+  // the first read works, then the database stops: the reserve write and the read after it both fail
+  const good = newD1();
+  let reads = 0;
+  const dies: D1 = { prepare: (q) => { if (/^\s*INSERT/i.test(q) || reads++ > 0) throw new Error("D1_ERROR: down"); return good.prepare(q); } };
+  const d = deps({ ledger: d1Ledger(dies) });
+  const late = await planTrade(d, agent, buy());
+  assert.equal(d.built, 1);
+  assert.ok(!late.ok);
+  assert.deepEqual([late.status, late.code, late.message], want);
+});
+
+for (const [name, make] of ledgers) {
+  test(`add: a repeated digest is false, a repeated id with a new digest throws (${name})`, async () => {
+    const l = make(), r = (id: string, digest: string) => row(id, 0, { kind: "reported", digest });
+    assert.equal(await l.add(r("rep1", "D1")), true);
+    assert.equal(await l.add(r("rep1", "D1")), false); // the same report again
+    assert.equal(await l.add(r("hum1", "D1")), false); // the same trade, reported by a person
+    await assert.rejects(() => l.add(r("rep1", "D2")), /repeated id|real_ledger\.id/);
+    assert.equal((await l.history(A, 9)).length, 1);
+  });
+  test(`reserve refuses a repeated id when the cap still has space (${name})`, async () => {
+    const l = make();
+    assert.equal(await l.reserve(row("a", 1), 0, 75), true);
+    assert.equal(await l.reserve(row("a", 1), 0, 75), false);
+    assert.equal(await l.spentUsd(A, 0), 1);
+  });
+}

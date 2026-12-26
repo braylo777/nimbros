@@ -32,7 +32,8 @@ export async function onRequestPost({ request, env }: { request: Request; env: E
       detail: { human: true, coin, side: tx.tokens[0].raw > 0n ? "buy" : "sell" },
     });
     return json({ ok: true, recorded });
-  } catch {
+  } catch (e) {
+    console.error("swap report failed", (e as Error)?.message);
     return json({ error: "report failed" }, 500);
   }
 }

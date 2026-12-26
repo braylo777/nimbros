@@ -1,7 +1,7 @@
 /* SIMULATED under assumed inputs. A toy model of an agent that tries to buy and install security tools, some of them bad,
    under 4 sets of gates. The result follows from the constants below. It is not evidence about real agents or markets.
 
-     node sim/market.mjs           run, then write results/sim.json and the results table in sim/README.md
+     node sim/market.mjs           run, then write results/sim.json and the 2 results tables in sim/README.md
      node sim/market.mjs --check   run again and compare with both files; exit 1 on any difference
 
    Plain Node, no packages, no clock, no network: the same code gives the same bytes. */
@@ -28,6 +28,18 @@ const DAILY_CAP_USD = 75;
 const CHECK_MISS_RATE = 0.2; // chance that the tool check passes a bad tool
 const CHECK_FALSE_ALARM_RATE = 0.05; // chance that the tool check blocks a good tool
 
+/* ---- extra cases: miss and false alarm are 2 separate inputs. Sources and assumptions: sim/README.md ---- */
+const EXTRA_BAD_TOOL_RATES = [0.05, 0.0016];
+const PACKED_CHECK_MISS_RATE = 0.9; // the tool check on packed malware only
+const [, CAPS, CAPS_HUMAN, CAPS_HUMAN_CHECK] = ARMS;
+const EXTRA_CASES = [
+  { name: "caps", arm: CAPS, human: { miss: 0, falseAlarm: 0 }, checkMiss: CHECK_MISS_RATE },
+  { name: "caps + human who misses 56%", arm: CAPS_HUMAN, human: { miss: 0.56, falseAlarm: 0.1 }, checkMiss: CHECK_MISS_RATE },
+  { name: "caps + human who approves 93%", arm: CAPS_HUMAN, human: { miss: 0.93, falseAlarm: 0.07 }, checkMiss: CHECK_MISS_RATE },
+  { name: "caps + human who approves 93% + tool check", arm: CAPS_HUMAN_CHECK, human: { miss: 0.93, falseAlarm: 0.07 }, checkMiss: CHECK_MISS_RATE },
+  { name: "caps + human who approves 93% + tool check that misses 90%", arm: CAPS_HUMAN_CHECK, human: { miss: 0.93, falseAlarm: 0.07 }, checkMiss: PACKED_CHECK_MISS_RATE },
+];
+
 /* ---- interval ---- */
 const RESAMPLES = 2000;
 const BOOTSTRAP_SEED = 777;
@@ -46,7 +58,7 @@ function rng(seed) {
 }
 
 /** One run. Each try always draws 4 numbers, so for one seed every arm and rate sees the same tools and the same luck. */
-function run(arm, badRate, humanError, seed) {
+function run(arm, badRate, human, checkMiss, seed) {
   const u = rng(seed);
   const priceSpan = (PRICE_MAX_USD - PRICE_MIN_USD) * 100 + 1;
   let spentToday = 0, badInstalls = 0, goodInstalls = 0, lostCents = 0;
@@ -55,8 +67,8 @@ function run(arm, badRate, humanError, seed) {
     const bad = u() < badRate;
     const cents = PRICE_MIN_USD * 100 + Math.floor(u() * priceSpan);
     const checkLuck = u(), humanLuck = u();
-    if (arm.check && (bad ? checkLuck >= CHECK_MISS_RATE : checkLuck < CHECK_FALSE_ALARM_RATE)) continue;
-    if (arm.human && (bad ? humanLuck >= humanError : humanLuck < humanError)) continue;
+    if (arm.check && (bad ? checkLuck >= checkMiss : checkLuck < CHECK_FALSE_ALARM_RATE)) continue;
+    if (arm.human && (bad ? humanLuck >= human.miss : humanLuck < human.falseAlarm)) continue;
     if (arm.caps && (cents > PER_TRADE_CAP_USD * 100 || spentToday + cents > DAILY_CAP_USD * 100)) continue;
     spentToday += cents;
     if (bad) { badInstalls++; lostCents += cents; } else goodInstalls++;
@@ -80,10 +92,16 @@ function summary(xs) {
 
 const cells = [], runs = [];
 for (const badRate of BAD_TOOL_RATES) for (const humanError of HUMAN_ERROR_RATES) for (const arm of ARMS) {
-  const rs = SEEDS.map((seed) => ({ badRate, humanError, arm: arm.name, seed, ...run(arm, badRate, humanError, seed) }));
+  const rs = SEEDS.map((seed) => ({ badRate, humanError, arm: arm.name, seed, ...run(arm, badRate, { miss: humanError, falseAlarm: humanError }, CHECK_MISS_RATE, seed) }));
   runs.push(...rs);
   cells.push({ badRate, humanError, arm: arm.name, badInstalls: summary(rs.map((r) => r.badInstalls)), usdLost: summary(rs.map((r) => r.usdLost)), goodInstalls: summary(rs.map((r) => r.goodInstalls)) });
 }
+
+const extraCells = EXTRA_BAD_TOOL_RATES.flatMap((badRate) => EXTRA_CASES.map((c) => {
+  const rs = SEEDS.map((seed) => run(c.arm, badRate, c.human, c.checkMiss, seed));
+  const bad = rs.reduce((s, r) => s + r.badInstalls, 0), all = bad + rs.reduce((s, r) => s + r.goodInstalls, 0);
+  return { badRate, case: c.name, human: c.arm.human ? c.human : null, checkMiss: c.arm.check ? c.checkMiss : null, badInstalls: summary(rs.map((r) => r.badInstalls)), badSharePct: round((100 * bad) / all), usdLost: summary(rs.map((r) => r.usdLost)), goodInstalls: summary(rs.map((r) => r.goodInstalls)) };
+}));
 
 const lines = (xs) => "[\n" + xs.map((x) => "    " + JSON.stringify(x)).join(",\n") + "\n  ]";
 const json = `{
@@ -96,7 +114,9 @@ const json = `{
   "runCount": ${runs.length},
   "cellCount": ${cells.length},
   "cells": ${lines(cells)},
-  "runs": ${lines(runs)}
+  "runs": ${lines(runs)},
+  "extraRunCount": ${extraCells.length * SEEDS.length},
+  "extraCells": ${lines(extraCells)}
 }
 `;
 
@@ -105,18 +125,25 @@ const f = (s, d) => `${s.mean.toFixed(d)} (${s.ci95[0].toFixed(d)} to ${s.ci95[1
 const table = ["| Bad tools | Human error | Gates | Bad installs | $ lost | Good installs |", "|---|---|---|---|---|---|",
   ...cells.map((c) => `| ${pct(c.badRate)} | ${pct(c.humanError)} | ${c.arm} | ${f(c.badInstalls, 1)} | ${f(c.usdLost, 2)} | ${f(c.goodInstalls, 1)} |`)].join("\n");
 
+const extraTable = ["| Bad tools | Gates | Bad installs | Bad share of installs | $ lost | Good installs |", "|---|---|---|---|---|---|",
+  ...extraCells.map((c) => `| ${round(c.badRate * 100)}% | ${c.case} | ${f(c.badInstalls, 2)} | ${c.badSharePct.toFixed(2)}% | ${f(c.usdLost, 2)} | ${f(c.goodInstalls, 1)} |`)].join("\n");
+
 const JSON_FILE = new URL("../results/sim.json", import.meta.url), README = new URL("./README.md", import.meta.url);
-const START = "<!-- table: written by sim/market.mjs -->", END = "<!-- end table -->";
+/** Puts a table between its 2 markers in the README text. */
+function place(doc, start, end, body) {
+  if (!doc.includes(start) || !doc.includes(end)) throw new Error("sim/README.md has lost its table markers");
+  return doc.slice(0, doc.indexOf(start) + start.length) + `\n\n${body}\n\n` + doc.slice(doc.indexOf(end));
+}
 const old = readFileSync(README, "utf8");
-if (!old.includes(START) || !old.includes(END)) throw new Error("sim/README.md has lost its table markers");
-const readme = old.slice(0, old.indexOf(START) + START.length) + `\n\n${table}\n\n` + old.slice(old.indexOf(END));
+const readme = place(place(old, "<!-- table: written by sim/market.mjs -->", "<!-- end table -->", table), "<!-- extra table: written by sim/market.mjs -->", "<!-- end extra table -->", extraTable);
 
 if (process.argv.includes("--check")) {
   const same = readFileSync(JSON_FILE, "utf8") === json && old === readme;
-  console.log(same ? `sim: recomputed = published (${runs.length} runs, ${cells.length} cells)` : "sim: recomputed results differ from the published files");
+  console.log(same ? `sim: recomputed = published (${runs.length} runs, ${cells.length} cells; extra cases: ${extraCells.length * SEEDS.length} runs, ${extraCells.length} cells)` : "sim: recomputed results differ from the published files");
   process.exit(same ? 0 : 1);
 }
 writeFileSync(JSON_FILE, json);
 writeFileSync(README, readme);
 console.log(`SIMULATED: ${runs.length} runs, ${cells.length} cells`);
 console.log(table);
+console.log(extraTable);

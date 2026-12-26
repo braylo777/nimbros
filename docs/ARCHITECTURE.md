@@ -27,7 +27,12 @@ All three call `lib/agentApi.ts`. Only that module changes an account. Every wri
 
 ![Trade flow](img/trade-flow.svg)
 
-NimBros never holds user keys. `build_trade` returns an unsigned, already simulated Jupiter swap. The agent signs and submits it. `report_trade` records the on-chain digest. Real agent trading is off by default (`REAL_AGENT_TRADING=0`). A wallet must be linked, allowlisted and inside its per-trade and 24h caps. A KV key `killswitch` stops all trading at once.
+NimBros never holds user keys. `build_trade` returns an unsigned, already simulated Jupiter swap. The agent signs and submits it. `report_trade` records the on-chain digest. Real agent trading is off by default (`REAL_AGENT_TRADING=0`). A wallet must be linked, allowlisted and inside its per-trade and 24h caps. A D1 `blobs` row `killswitch` stops new agent trades. It cannot recall a transaction already handed out. It also stops new swap builds for people on the site.
+
+Known limits of v0:
+
+- **Wallet link.** `link_wallet` (`lib/agentApi.ts`) first looks for another agent with the same wallet, then saves the link. This is not 1 atomic step, so 2 agents that link the same wallet at the same time can both succeed. The signed text has only the agent id. It has no expiry and no nonce, so an old link signature can be used again for the same agent and wallet, also after an unlink.
+- **Instant queue.** `GET /api/instant/next` reads the queue from KV, marks the trades as claimed and writes the queue back. This is not 1 atomic step. 2 requests at the same time can get the same trade, so "claimed exactly once" is not guaranteed.
 
 ## 4. Threat model
 
@@ -56,4 +61,4 @@ Read `LEGAL.md`. NimBros is software. It does not give investment advice and doe
 
 ## 7. Tests
 
-`npm test` runs every `*.test.ts` in `lib/` and `tests/`. `tests/contract.test.ts` pins the REST and MCP contract. `tests/golden.test.ts` pins what an agent client sees (regenerate with `UPDATE_GOLDEN=1`). CI also runs `cargo test` and the C++ CLI self-test through CMake.
+`npm test` runs every `*.test.ts` in `lib/`, `tests/` and `market/`. `tests/contract.test.ts` pins the REST and MCP contract. `tests/golden.test.ts` pins what an agent client sees (regenerate with `UPDATE_GOLDEN=1`). CI also runs `cargo test` and the C++ CLI self-test through CMake.

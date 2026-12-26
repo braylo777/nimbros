@@ -15,7 +15,7 @@ the three agent interfaces (MCP, REST, C++ CLI) and the threat model.
 
 ```bash
 npm install
-npm test          # 693 offline test cases (node:test; 2026-12-25)
+npm test          # 715 offline test cases (node:test; 2026-12-25)
 npm run build     # static export to ./out
 npx wrangler pages dev out --compatibility-flag=nodejs_compat   # site + /api/* functions on :8788
 ```
@@ -29,7 +29,7 @@ npx wrangler pages dev out --compatibility-flag=nodejs_compat   # site + /api/* 
 | `SOLANA_RPC_URL` | Solana JSON-RPC endpoint for every server-side chain read and for the wallet's `/api/rpc` proxy. Needs a provider that allows indexed reads (Helius, Triton, QuickNode) for holder rows, sell-check and snipers. Set as a Pages **secret** when it carries a key. |
 | `TREASURY_ADDRESS` | Solana wallet that receives the platform fee (15 bps on agent spot trades). Fee stays 0 until this is a valid address. |
 | `AGENT_ALLOWLIST` / D1 `approved_wallets` | Wallets approved for agent trading, with caps. |
-| `REAL_AGENT_TRADING` | `"1"` to allow building agent trades at all. Kill switch: KV key `killswitch`. |
+| `REAL_AGENT_TRADING` | `"1"` to allow building agent trades at all. Kill switch: D1 blobs row `killswitch`. |
 | `JUPITER_API_KEY`, `JUPITER_API_URL` | Optional: a Jupiter key / their paid endpoint instead of the keyless `lite-api`. |
 | `CRON_SECRET` | Shared with `worker/cron`, which calls `/api/cron/feeds` and `/api/cron/tick`. |
 | `MOONPAY_PUBLIC_KEY`, `MOONPAY_SECRET_KEY` | Optional SOL on-ramp. |

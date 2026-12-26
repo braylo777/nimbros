@@ -4,9 +4,9 @@ import type { D1 } from "./accountStore.ts";
 export interface LedgerRow { id: string; ts: number; agentId: string; address: string; kind: "reserve" | "reported"; usd: number; digest?: string; detail: Record<string, unknown> }
 
 export interface Ledger {
-  add(r: LedgerRow): Promise<boolean>; // false if the digest was already recorded
+  add(r: LedgerRow): Promise<boolean>; // false if the digest was already recorded; throws on every other failure, so no row is lost in silence
   /** Adds a 'reserve' row only if this address's reserve rows since `since` plus r.usd stay within capUsd. The check and the
-      write are one step, so parallel requests cannot all pass. false means nothing was reserved: over the cap, or a database error. */
+      write are one step, so parallel requests cannot all pass. false means nothing was reserved: over the cap, a repeated id, the kill switch is on (D1 only), or a database error. */
   reserve(r: LedgerRow, since: number, capUsd: number): Promise<boolean>;
   spentUsd(address: string, since: number): Promise<number>; // sum of 'reserve' rows
   history(address: string, limit: number): Promise<LedgerRow[]>;
@@ -20,8 +20,8 @@ export function memoryLedger(): Ledger {
   const rows: LedgerRow[] = [];
   const spent = (a: string, since: number) => rows.filter((r) => r.address === a && r.kind === "reserve" && r.ts >= since).reduce((s, r) => s + r.usd, 0);
   return {
-    async reserve(r, since, capUsd) { if (!(spent(r.address, since) + r.usd <= capUsd)) return false; rows.push({ ...r, kind: "reserve" }); return true; },
-    async add(r) { if (r.digest && rows.some((x) => x.digest === r.digest)) return false; rows.push(r); return true; },
+    async reserve(r, since, capUsd) { if (rows.some((x) => x.id === r.id) || !(spent(r.address, since) + r.usd <= capUsd)) return false; rows.push({ ...r, kind: "reserve" }); return true; },
+    async add(r) { if (r.digest && rows.some((x) => x.digest === r.digest)) return false; if (rows.some((x) => x.id === r.id)) throw new Error("ledger: repeated id"); rows.push(r); return true; },
     async spentUsd(a, since) { return spent(a, since); },
     async history(a, n) { return rows.filter((r) => r.address === a).sort((x, y) => y.ts - x.ts).slice(0, n); },
     async recent(n) { return rows.filter((r) => r.kind === "reported" && r.agentId !== "human").sort((x, y) => y.ts - x.ts).slice(0, n).map((r) => ({ ts: r.ts, digest: r.digest, side: r.detail.side })); },
@@ -44,11 +44,15 @@ export function d1Ledger(db: D1): Ledger {
         await db.prepare("INSERT INTO real_ledger (id, ts, agent_id, address, kind, usd, digest, detail) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)")
           .bind(r.id, r.ts, r.agentId, r.address, r.kind, r.usd, r.digest ?? null, JSON.stringify(r.detail)).run();
         return true;
-      } catch { return false; }
+      } catch (e) {
+        // D1 and node:sqlite wrap this text in different ways; both contain it. A repeated id with a new digest is a different trade, so it throws.
+        if (String((e as Error)?.message).includes("UNIQUE constraint failed: real_ledger.digest")) return false;
+        throw e;
+      }
     },
     async reserve(r, since, capUsd) {
       try {
-        const w = await db.prepare("INSERT INTO real_ledger (id, ts, agent_id, address, kind, usd, digest, detail) SELECT ?1, ?2, ?3, ?4, 'reserve', ?5, NULL, ?6 WHERE (SELECT COALESCE(SUM(usd), 0) FROM real_ledger WHERE address = ?4 AND kind = 'reserve' AND ts >= ?7) + ?5 <= ?8")
+        const w = await db.prepare("INSERT INTO real_ledger (id, ts, agent_id, address, kind, usd, digest, detail) SELECT ?1, ?2, ?3, ?4, 'reserve', ?5, NULL, ?6 WHERE (SELECT COALESCE(SUM(usd), 0) FROM real_ledger WHERE address = ?4 AND kind = 'reserve' AND ts >= ?7) + ?5 <= ?8 AND NOT EXISTS (SELECT 1 FROM blobs WHERE k = 'killswitch')")
           .bind(r.id, r.ts, r.agentId, r.address, r.usd, JSON.stringify(r.detail), since, capUsd).run();
         return w.meta.changes === 1;
       } catch { return false; } // fail closed: no recorded reservation, no trade

@@ -24,7 +24,9 @@ database_id = "<YOUR_D1_DATABASE_ID>" # wrangler d1 create nimbros-solana; then 
 
 # Real agent trading is OFF. To allow it: set REAL_AGENT_TRADING="1" and AGENT_ALLOWLIST (JSON of approved addresses
 # with optional caps, or a comma list) in the Pages settings, then redeploy. Pull the plug any time with:
-#   wrangler kv key put --binding=FEEDS killswitch 1      (remove the key to resume)
+#   wrangler d1 execute nimbros-solana --remote --command "INSERT OR REPLACE INTO blobs (k, v) VALUES ('killswitch', '1')"
+# To resume (any row with this key stops trading, whatever its value):
+#   wrangler d1 execute nimbros-solana --remote --command "DELETE FROM blobs WHERE k = 'killswitch'"
 # Platform fee: added to the same transaction as the swap, in SOL, and paid straight to
 # TREASURY_ADDRESS (a Solana wallet address, set as a Pages secret). Fee collection stays off — 0 bps — until that secret is set, so no
 # fee is ever taken silently. PLATFORM_FEE_BPS is the published agent spot rate, 15 bps (0.15%).

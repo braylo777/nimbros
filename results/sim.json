@@ -1126,5 +1126,18 @@
     {"badRate":0.2,"humanError":0.3,"arm":"caps + human + tool check","seed":28,"badInstalls":5,"usdLost":70.57,"goodInstalls":332},
     {"badRate":0.2,"humanError":0.3,"arm":"caps + human + tool check","seed":29,"badInstalls":6,"usdLost":67.1,"goodInstalls":311},
     {"badRate":0.2,"humanError":0.3,"arm":"caps + human + tool check","seed":30,"badInstalls":6,"usdLost":56.06,"goodInstalls":323}
+  ],
+  "extraRunCount": 300,
+  "extraCells": [
+    {"badRate":0.05,"case":"caps","human":null,"checkMiss":null,"badInstalls":{"mean":26,"ci95":[24.17,27.8]},"badSharePct":5.08,"usdLost":{"mean":326.12,"ci95":[301.24,350.29]},"goodInstalls":{"mean":486.17,"ci95":[482.07,490.33]}},
+    {"badRate":0.05,"case":"caps + human who misses 56%","human":{"miss":0.56,"falseAlarm":0.1},"checkMiss":null,"badInstalls":{"mean":15.03,"ci95":[13.83,16.33]},"badSharePct":3.17,"usdLost":{"mean":185.48,"ci95":[169.51,201.49]},"goodInstalls":{"mean":459.37,"ci95":[454.97,463.87]}},
+    {"badRate":0.05,"case":"caps + human who approves 93%","human":{"miss":0.93,"falseAlarm":0.07},"checkMiss":null,"badInstalls":{"mean":24.7,"ci95":[23,26.37]},"badSharePct":5.04,"usdLost":{"mean":311.67,"ci95":[286.19,336.46]},"goodInstalls":{"mean":465.77,"ci95":[461.5,470.03]}},
+    {"badRate":0.05,"case":"caps + human who approves 93% + tool check","human":{"miss":0.93,"falseAlarm":0.07},"checkMiss":0.2,"badInstalls":{"mean":5.2,"ci95":[4.4,6.07]},"badSharePct":1.13,"usdLost":{"mean":67.96,"ci95":[55.8,81.27]},"goodInstalls":{"mean":455.93,"ci95":[452.03,460]}},
+    {"badRate":0.05,"case":"caps + human who approves 93% + tool check that misses 90%","human":{"miss":0.93,"falseAlarm":0.07},"checkMiss":0.9,"badInstalls":{"mean":22.43,"ci95":[20.67,24.13]},"badSharePct":4.74,"usdLost":{"mean":283.4,"ci95":[257.19,307.86]},"goodInstalls":{"mean":450.83,"ci95":[446.8,454.87]}},
+    {"badRate":0.0016,"case":"caps","human":null,"checkMiss":null,"badInstalls":{"mean":0.7,"ci95":[0.5,0.93]},"badSharePct":0.14,"usdLost":{"mean":9.87,"ci95":[6.61,13.25]},"goodInstalls":{"mean":511.47,"ci95":[507.57,515.43]}},
+    {"badRate":0.0016,"case":"caps + human who misses 56%","human":{"miss":0.56,"falseAlarm":0.1},"checkMiss":null,"badInstalls":{"mean":0.47,"ci95":[0.2,0.77]},"badSharePct":0.1,"usdLost":{"mean":6.54,"ci95":[3.07,10.42]},"goodInstalls":{"mean":479.27,"ci95":[474.77,483.73]}},
+    {"badRate":0.0016,"case":"caps + human who approves 93%","human":{"miss":0.93,"falseAlarm":0.07},"checkMiss":null,"badInstalls":{"mean":0.67,"ci95":[0.43,0.93]},"badSharePct":0.14,"usdLost":{"mean":8.8,"ci95":[5.46,12.52]},"goodInstalls":{"mean":489.37,"ci95":[485,493.6]}},
+    {"badRate":0.0016,"case":"caps + human who approves 93% + tool check","human":{"miss":0.93,"falseAlarm":0.07},"checkMiss":0.2,"badInstalls":{"mean":0.2,"ci95":[0.07,0.33]},"badSharePct":0.04,"usdLost":{"mean":2.52,"ci95":[0.69,4.67]},"goodInstalls":{"mean":473.33,"ci95":[469.3,477.23]}},
+    {"badRate":0.0016,"case":"caps + human who approves 93% + tool check that misses 90%","human":{"miss":0.93,"falseAlarm":0.07},"checkMiss":0.9,"badInstalls":{"mean":0.63,"ci95":[0.4,0.9]},"badSharePct":0.13,"usdLost":{"mean":8.38,"ci95":[5.02,12.02]},"goodInstalls":{"mean":473.2,"ci95":[469.23,477.1]}}
   ]
 }
