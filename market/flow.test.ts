@@ -179,3 +179,91 @@ test("fileInstaller refuses a name or version that could leave its folder, and w
   await fileInstaller(dir)({ ...m, name: "scanner", version: "1.0.0" }, bytes);
   assert.deepEqual(await readdir(dir), ["scanner@1.0.0"]);
 });
+
+/* Entry copies, the name rule and a failed installer. */
+
+test("bytes, manifest and approval that change while the gate waits: the original is installed", async () => {
+  const l = memoryLedger(),
+    bytes = new Uint8Array(tool),
+    got: { name: string; sha: string }[] = [];
+  const i = input(l, sink(), { r: { bytes, install: (m, b) => void got.push({ name: m.name, sha: sha256Hex(b) }) } });
+  i.ledger = {
+    async reserve(...a) {
+      const ok = await l.reserve(...a);
+      bytes.fill(0x21); // the caller still holds the buffer and both objects
+      i.listing.manifest.name = "other";
+      i.listing.manifest.priceCents = 1;
+      i.approval!.priceCents = 1;
+      return ok;
+    },
+  };
+  const r = await runFlow(i);
+  assert.equal(r.code, "ok");
+  assert.deepEqual(got, [{ name: "port-scan", sha: sha256Hex(tool) }]);
+  assert.equal(r.reservedUsd, 5);
+});
+
+test("a signed name or version that is not a plain file name is refused before the reserve: $0 reserved", async () => {
+  for (const m of [{ name: "../x" }, { name: "a/b" }, { name: ".." }, { name: "a\nb" }, { version: "1/../../x" }]) {
+    const l = memoryLedger(),
+      s = sink();
+    const r = await runFlow(input(l, s, { m }));
+    assert.equal(r.code, "BAD_NAME", JSON.stringify(m));
+    assert.equal(r.stoppedAt, "list");
+    assert.equal(await l.spentUsd(BUYER, 0), 0);
+    assert.equal(s.files.length, 0);
+  }
+});
+
+test("a failed installer gives INSTALL_FAILED and 5 rows, and the result shows the $5 that stays reserved", async () => {
+  const l = memoryLedger();
+  const fail: Installer = () => {
+    throw new Error("disk full");
+  };
+  const r = await runFlow(input(l, sink(), { r: { install: fail } }));
+  assert.equal(r.code, "INSTALL_FAILED");
+  assert.equal(r.stoppedAt, "install");
+  assert.equal(r.installed, false);
+  assert.equal(r.error, "disk full");
+  assert.deepEqual(
+    r.log.map((x) => [x.step, x.ok, x.code]),
+    [
+      ["list", true, "ok"],
+      ["buy", true, "ok"],
+      ["dryrun", true, "ok"],
+      ["approve", true, "ok"],
+      ["install", false, "INSTALL_FAILED"],
+    ],
+  );
+  assert.equal(r.reservedUsd, 5); // the yes is used up: a retry needs a new yes
+  assert.equal(await l.spentUsd(BUYER, 0), 5);
+  assert.equal((await runFlow(input(l, sink()))).code, "NOT_RESERVED");
+});
+
+test("a ledger that throws stops the flow with a row, and nothing is installed", async () => {
+  const s = sink();
+  const ledger = { reserve: () => Promise.reject(new Error("ledger down")) };
+  const r = await runFlow(input(ledger, s));
+  assert.equal(r.code, "NOT_RESERVED");
+  assert.equal(r.log.length, 5);
+  assert.equal(s.files.length, 0);
+});
+
+test("input with a wrong shape is refused with BAD_INPUT and never throws", async () => {
+  const l = memoryLedger(),
+    s = sink(),
+    good = input(l, s);
+  const junk = (v: unknown) => v as never;
+  for (const bad of [
+    { ...good, listing: { ...good.listing, manifest: junk(null) } },
+    { ...good, listing: junk(null) },
+    { ...good, bytes: junk("text") },
+    { ...good, listing: { ...good.listing, manifest: junk({ ...good.listing.manifest, touches: () => 1 }) } },
+  ]) {
+    const r = await runFlow(bad);
+    assert.equal(r.code, "BAD_INPUT");
+    assert.equal(r.log.length, 1);
+  }
+  assert.equal(await l.spentUsd(BUYER, 0), 0);
+  assert.equal(s.files.length, 0);
+});

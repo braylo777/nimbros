@@ -88,3 +88,27 @@ test("gate: the kill switch and a broken ledger stop an honest install", async (
   assert.equal(code(await approveInstall(request(d1Ledger(db)))), "NOT_RESERVED");
   assert.equal(code(await approveInstall(request(d1Ledger({ prepare: () => { throw new Error("D1_ERROR: down"); } })))), "NOT_RESERVED");
 });
+
+test("gate: a null manifest or approval is refused without a throw", async () => {
+  const g = request(memoryLedger()), none = null as unknown;
+  assert.equal(verifyManifest(none as Manifest, g.manifestSig), false);
+  assert.equal(verifyApproval(none as Approval, g.approvalSig, owner.pub), false);
+  assert.equal(code(await approveInstall({ ...g, manifest: none as Manifest })), "BAD_INPUT");
+  assert.equal(code(await approveInstall({ ...g, approval: none as Approval })), "BAD_INPUT");
+});
+
+test("gate: a small-order seller key proves nothing, so its signature is refused", () => {
+  const l = memoryLedger(), order1 = "01" + "00".repeat(31), order2 = "ec" + "ff".repeat(30) + "7f";
+  const free = order1 + "00".repeat(32); // R = the neutral point, S = 0: a signature that nobody had to make
+  for (const key of [order1, order2, "00".repeat(32), "01" + "00".repeat(30) + "80"]) {
+    let hits = 0;
+    for (let i = 0; i < 40; i++) hits += verifyManifest({ ...request(l).manifest, seller: key, version: `1.0.${i}` }, free) ? 1 : 0;
+    assert.equal(hits, 0, key);
+  }
+});
+
+test("gate: a name that is not a plain file name is refused before the reserve", async () => {
+  const l = memoryLedger();
+  assert.equal(code(await approveInstall(request(l, { m: { name: "../x" } }))), "BAD_NAME");
+  assert.equal(await l.spentUsd(BUYER, 0), 0);
+});

@@ -1,4 +1,5 @@
 import { createHash, createPublicKey, verify } from "node:crypto";
+import { ed25519 } from "@noble/curves/ed25519.js";
 import type { Ledger } from "../lib/realLedger.ts";
 
 /* Reference code for 1 marketplace gate: may this agent install these bytes at this price? Tested offline. No marketplace uses it.
@@ -22,7 +23,7 @@ export interface InstallRequest {
   dailyUsd: number;
   ledger: Pick<Ledger, "reserve">;
 }
-export type Refusal = "BAD_INPUT" | "BAD_MANIFEST_SIG" | "BAD_APPROVAL_SIG" | "WRONG_BYTES" | "WRONG_MANIFEST" | "WRONG_PRICE" | "WRONG_SELLER" | "WRONG_BUYER" | "EXPIRED" | "NOT_RESERVED";
+export type Refusal = "BAD_INPUT" | "BAD_NAME" | "BAD_MANIFEST_SIG" | "BAD_APPROVAL_SIG" | "WRONG_BYTES" | "WRONG_MANIFEST" | "WRONG_PRICE" | "WRONG_SELLER" | "WRONG_BUYER" | "EXPIRED" | "NOT_RESERVED";
 export type Verdict = { ok: true; approvalHash: string } | { ok: false; code: Refusal };
 
 const DAY_MS = 86_400_000;
@@ -31,8 +32,10 @@ const hex = (v: unknown, bytes: number): v is string => typeof v === "string" &&
 const text = (v: unknown): v is string => typeof v === "string" && v.length > 0;
 const whole = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0; // a negative price would give cap space back
 
-const manifestOk = (m: Manifest) => text(m.name) && text(m.version) && hex(m.sha256, 32) && Array.isArray(m.touches) && m.touches.every(text) && whole(m.priceCents) && hex(m.seller, 32);
-const approvalOk = (a: Approval) => hex(a.manifestHash, 32) && whole(a.priceCents) && hex(a.seller, 32) && text(a.buyer) && whole(a.expiry) && text(a.nonce);
+/** The seller writes name and version. Only plain file names pass: no slash, no "..", no control character. */
+export const plainName = (m: Manifest): boolean => [m.name, m.version].every((x) => /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(x));
+export const manifestOk = (m: Manifest): boolean => !!m && text(m.name) && text(m.version) && hex(m.sha256, 32) && Array.isArray(m.touches) && m.touches.every(text) && whole(m.priceCents) && hex(m.seller, 32);
+export const approvalOk = (a: Approval): boolean => !!a && hex(a.manifestHash, 32) && whole(a.priceCents) && hex(a.seller, 32) && text(a.buyer) && whole(a.expiry) && text(a.nonce);
 
 export const sha256Hex = (b: Uint8Array | string): string => createHash("sha256").update(b).digest("hex");
 
@@ -43,9 +46,12 @@ export const manifestHash = (m: Manifest): string => sha256Hex(manifestText(m));
 /** The hash is over the signed text, not the signature: a second signature on the same approval gives no second use. */
 export const approvalHash = (a: Approval): string => sha256Hex(approvalText(a));
 
-function signed(message: string, sig: string, key: string): boolean {
+/** True only for a signature by a sound key. A small-order key accepts signatures that nobody made, so only a point of the prime-order group passes. */
+export function signed(message: string, sig: string, key: string): boolean {
   if (!hex(sig, 64) || !hex(key, 32)) return false;
   try {
+    const point = ed25519.Point.fromHex(key);
+    if (point.isSmallOrder() || !point.isTorsionFree()) return false;
     const pub = createPublicKey({ key: Buffer.concat([SPKI_ED25519, Buffer.from(key, "hex")]), format: "der", type: "spki" });
     return verify(null, Buffer.from(message), pub, Buffer.from(sig, "hex"));
   } catch { return false; } // not a usable key: nothing is proved
@@ -57,7 +63,8 @@ export const verifyApproval = (a: Approval, sig: string, ownerKey: string): bool
 export async function approveInstall(r: InstallRequest): Promise<Verdict> {
   const { manifest: m, approval: a } = r;
   const no = (code: Refusal): Verdict => ({ ok: false, code });
-  if (!m || !a || !manifestOk(m) || !approvalOk(a)) return no("BAD_INPUT");
+  if (!manifestOk(m) || !approvalOk(a)) return no("BAD_INPUT");
+  if (!plainName(m)) return no("BAD_NAME");
   if (!verifyManifest(m, r.manifestSig)) return no("BAD_MANIFEST_SIG");
   if (!verifyApproval(a, r.approvalSig, r.ownerKey)) return no("BAD_APPROVAL_SIG");
   if (sha256Hex(r.bytes) !== m.sha256) return no("WRONG_BYTES");

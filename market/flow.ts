@@ -1,8 +1,11 @@
 import { writeFile } from "node:fs/promises";
 import {
   approvalHash,
+  approvalOk,
   approveInstall,
   manifestHash,
+  manifestOk,
+  plainName,
   sha256Hex,
   verifyApproval,
   verifyManifest,
@@ -10,6 +13,7 @@ import {
   type InstallRequest,
   type Manifest,
   type Refusal,
+  type Verdict,
 } from "./gate.ts";
 
 /* flow.ts — the 5 steps that put 1 tool on 1 computer: list, buy, dry run, owner yes, install.
@@ -30,8 +34,8 @@ import {
    a run that stops early leaves 1 row per step up to the stop. verifyLog re-checks the chain. */
 
 export type Step = "list" | "buy" | "dryrun" | "approve" | "install";
-/** Every refusal the gate can give, plus the 2 the flow adds before the gate: a buyer-quote mismatch and an undeclared touch. */
-export type FlowCode = Refusal | "WRONG_QUOTE" | "TOUCH_NOT_DECLARED";
+/** Every refusal the gate can give, plus the ones the flow adds: a buyer-quote mismatch, an undeclared touch and a failed installer. */
+export type FlowCode = Refusal | "WRONG_QUOTE" | "TOUCH_NOT_DECLARED" | "INSTALL_FAILED";
 
 export interface Listing {
   manifest: Manifest;
@@ -63,7 +67,8 @@ export interface FlowResult {
   stoppedAt: Step | null;
   installed: boolean;
   approvalHash?: string;
-  reservedUsd: number; // audit reservation against the cap; 0 unless install succeeded
+  reservedUsd: number; // audit reservation against the cap; 0 unless the gate said ok. INSTALL_FAILED keeps it: the yes is used up, and a retry needs a new yes
+  error?: string; // the installer's message, only with INSTALL_FAILED
   paidUsd: 0; // the flow has no payment rail
   log: LogRow[];
 }
@@ -127,16 +132,38 @@ export function dryRun(m: Manifest, bytes: Uint8Array, recorded: string[]): DryR
   return { ok: true, code: "ok", declared, recorded, extra, commit, note };
 }
 
+/** The flow's own copy of everything it checks, so a caller that changes a buffer or an object during an await changes nothing here. Null for a wrong shape. */
+function copyInput(input: FlowInput): FlowInput | null {
+  try {
+    const { manifest, manifestSig, text } = input.listing;
+    if (!(input.bytes instanceof Uint8Array) || !Array.isArray(input.recordedTouches)) return null;
+    const own = { ...input, listing: { manifest: structuredClone(manifest), manifestSig, text }, bytes: new Uint8Array(input.bytes), recordedTouches: [...input.recordedTouches], approval: structuredClone(input.approval) };
+    return manifestOk(own.listing.manifest) ? own : null;
+  } catch {
+    return null; // a value that cannot be copied is not a manifest or an approval
+  }
+}
+
 /** Runs the 5 steps in order and stops at the first refusal. No step runs the tool bytes. */
-export async function runFlow(input: FlowInput): Promise<FlowResult> {
+export async function runFlow(given: FlowInput): Promise<FlowResult> {
   const log: LogRow[] = [];
-  const m = input.listing.manifest;
   const stop = (step: Step, code: FlowCode): FlowResult => ({ ok: false, code, stoppedAt: step, installed: false, reservedUsd: 0, paidUsd: 0, log });
+
+  const input = copyInput(given);
+  if (!input) {
+    appendRow(log, "list", false, "BAD_INPUT", sha256Hex("bad-input"), given.now);
+    return stop("list", "BAD_INPUT");
+  }
+  const m = input.listing.manifest;
 
   // 1 list — reuse the gate's manifest-signature check. listing.text is data and is not read.
   if (!verifyManifest(m, input.listing.manifestSig)) {
     appendRow(log, "list", false, "BAD_MANIFEST_SIG", manifestHash(m), input.now);
     return stop("list", "BAD_MANIFEST_SIG");
+  }
+  if (!plainName(m)) {
+    appendRow(log, "list", false, "BAD_NAME", manifestHash(m), input.now);
+    return stop("list", "BAD_NAME");
   }
   appendRow(log, "list", true, "ok", manifestHash(m), input.now);
 
@@ -157,7 +184,7 @@ export async function runFlow(input: FlowInput): Promise<FlowResult> {
   appendRow(log, "dryrun", true, "ok", dr.commit, input.now);
 
   // 4 owner yes — reuse the gate's approval-signature check. No signed yes, or a bad one, stops the flow.
-  const aCommit = input.approval ? approvalHash(input.approval) : sha256Hex("no-approval");
+  const aCommit = input.approval && approvalOk(input.approval) ? approvalHash(input.approval) : sha256Hex("no-approval");
   if (!input.approval || !verifyApproval(input.approval, input.approvalSig, input.ownerKey)) {
     appendRow(log, "approve", false, "BAD_APPROVAL_SIG", aCommit, input.now);
     return stop("approve", "BAD_APPROVAL_SIG");
@@ -177,21 +204,27 @@ export async function runFlow(input: FlowInput): Promise<FlowResult> {
     dailyUsd: input.dailyUsd,
     ledger: input.ledger,
   };
-  const v = await approveInstall(req);
+  const v = await approveInstall(req).catch((): Verdict => ({ ok: false, code: "NOT_RESERVED" })); // a ledger that throws proves no reservation
   if (!v.ok) {
     appendRow(log, "install", false, v.code, sha256Hex("refused:" + v.code), input.now);
     return stop("install", v.code);
   }
-  await input.install(m, input.bytes);
+  const reservedUsd = m.priceCents / 100;
+  try {
+    await input.install(m, input.bytes);
+  } catch (e) {
+    // The reserve row is already written and the ledger has no undo, so the result says so. The installer may have written a part of the file.
+    appendRow(log, "install", false, "INSTALL_FAILED", v.approvalHash, input.now);
+    return { ...stop("install", "INSTALL_FAILED"), approvalHash: v.approvalHash, reservedUsd, error: e instanceof Error ? e.message : String(e) };
+  }
   appendRow(log, "install", true, "ok", v.approvalHash, input.now);
-  return { ok: true, code: "ok", stoppedAt: null, installed: true, approvalHash: v.approvalHash, reservedUsd: m.priceCents / 100, paidUsd: 0, log };
+  return { ok: true, code: "ok", stoppedAt: null, installed: true, approvalHash: v.approvalHash, reservedUsd, paidUsd: 0, log };
 }
 
 /** 1 local installer: writes the bytes to dir/name on this computer. No network. Tests use a memory installer instead. */
 export const fileInstaller =
   (dir: string): Installer =>
   async (m, bytes) => {
-    // The seller writes name and version, so only plain names pass: no slash and no "..".
-    if (![m.name, m.version].every((x) => /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(x))) throw new Error("unsafe file name");
+    if (!plainName(m)) throw new Error("unsafe file name");
     await writeFile(`${dir}/${m.name}@${m.version}`, bytes, { flag: "wx" }); // wx: never overwrite an existing file
   };
