@@ -15,7 +15,7 @@ the three agent interfaces (MCP, REST, C++ CLI) and the threat model.
 
 ```bash
 npm install
-npm test          # 715 offline test cases (node:test; 2026-12-25)
+npm test          # 750 offline test cases (node:test; 2026-12-31; 9 need macOS and skip elsewhere)
 npm run build     # static export to ./out
 npx wrangler pages dev out --compatibility-flag=nodejs_compat   # site + /api/* functions on :8788
 ```
@@ -49,9 +49,9 @@ npx wrangler pages deploy out --project-name x-nimbros-si --branch <branch>
 `public/cli/nimbros.cpp` (C++17, libcurl only). `c++ -std=c++17 -O2 nimbros.cpp -lcurl -o nimbros && ./nimbros selftest`.
 
 ## Example: a 5-step install check (2026-12-26)
-- **Result:** [market/flow.ts](market/flow.ts) refuses 10 of 10 test attacks and moves $0. The repo has 727 passing tests.
-- **Limit:** there is no marketplace, no user and no payment yet. The dry run compares only what a package says it touches, not what it does.
-- **Next target:** run the package in a sandbox and compare what it really touches.
+- **Result:** [market/flow.ts](market/flow.ts) stops 10 of 10 test attacks and moves $0. On macOS, [market/sandbox.ts](market/sandbox.ts) runs the package in the dry run and blocks network use, writes and home or volume reads that the listing does not declare. The repo has 750 passing tests.
+- **Limit:** there is no marketplace, no user and no payment yet. A package that hides its errors is blocked but not reported, and a package can behave well in the dry run and attack later.
+- **Next target:** report each blocked touch from the system, not from the package's own error text.
 
 ## Docs, tests, stats
 

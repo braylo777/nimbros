@@ -16,9 +16,10 @@ import {
   type Refusal,
   type Verdict,
 } from "./gate.ts";
+import type { Sandbox, SandboxRefusal } from "./sandbox.ts";
 
 /* flow.ts — the 5 steps that put 1 tool on 1 computer: list, buy, dry run, owner yes, install.
-   Reference code, tested offline. No marketplace, no users, no network and no payment use it.
+   Reference code, tested offline. No marketplace, no user and no payment use it, and the flow itself makes no network call.
 
    Every decision reuses market/gate.ts. list and owner-yes reuse the gate's signature checks; install
    calls approveInstall, which binds the owner's yes to 1 manifest hash, 1 price, 1 seller, 1 buyer,
@@ -31,14 +32,18 @@ import {
    listing.text is data. The flow never reads it for a decision, so orders hidden in a listing do nothing:
    they can neither stand in for the owner's signed yes nor change a price, a hash or a touch list.
 
+   The dry run needs a recording of what the tool touches: a run in a sandbox (market/sandbox.ts), a list that the
+   caller recorded, or both. The sandbox run is the only step that runs the tool. It opens a declared touch only when
+   the owner already signed this manifest; without that yes it opens nothing.
+
    Each step appends 1 row to a hash-linked log (a hash chain). 1 full run leaves 5 tamper-evident rows;
    a run that stops early leaves 1 row per step up to the stop. A chain alone does not stop a cut or a rebuilt
    log, so the owner signs logHeadText (last hash + row count) after the run and verifyLog needs that signature.
    The flow never holds the owner's private key. A head signature proves 1 log, not that it is the newest log. */
 
 export type Step = "list" | "buy" | "dryrun" | "approve" | "install";
-/** Every refusal the gate can give, plus the ones the flow adds: a buyer-quote mismatch, an undeclared touch and a failed installer. */
-export type FlowCode = Refusal | "WRONG_QUOTE" | "TOUCH_NOT_DECLARED" | "INSTALL_FAILED";
+/** Every refusal the gate can give, plus the ones the flow adds: a buyer-quote mismatch, no recording, a refused sandbox run and a failed installer. */
+export type FlowCode = Refusal | SandboxRefusal | "WRONG_QUOTE" | "NO_RECORDING" | "INSTALL_FAILED";
 
 export interface Listing {
   manifest: Manifest;
@@ -53,7 +58,8 @@ export interface FlowInput {
   listing: Listing;
   quoteCents: number; // the price the buyer agreed to, from what the buyer was shown
   bytes: Uint8Array; // the exact tool file to install
-  recordedTouches: string[]; // a declared or recorded touch list, NOT produced by running the tool here
+  recordedTouches: string[] | null; // a touch list that the caller recorded somewhere else. Null or empty: no recording, so the flow needs a sandbox
+  sandbox: Sandbox | null; // runs the tool in the dry run, for example macSandbox(). Null: the tool does not run and only recordedTouches is compared
   approval: Approval | null; // the owner's signed yes; null when there is none
   approvalSig: string;
   ownerKey: string; // from the owner's own settings, never from a seller or an agent
@@ -116,7 +122,7 @@ export function verifyLog(log: LogRow[], headSig: string, ownerKey: string): boo
 
 export interface DryRunReport {
   ok: boolean;
-  code: "ok" | "WRONG_BYTES" | "TOUCH_NOT_DECLARED";
+  code: "ok" | FlowCode;
   declared: string[]; // manifest.touches
   recorded: string[]; // the list handed in
   extra: string[]; // recorded touches that the manifest does not declare
@@ -124,19 +130,21 @@ export interface DryRunReport {
   note: string;
 }
 
-/* The dry run checks 2 things, both without running the tool:
+/* dryRun compares; it does not run the tool. It checks 3 things:
    1. the bytes hash to the manifest's sha256 (so the analyzed file is the listed file);
-   2. every touch in the recorded list is declared in manifest.touches.
-   It does NOT execute the tool. So it cannot see a touch that only happens at run time, a touch the
-   recording missed, or what the tool does with a resource once it has it. It is a check on a declared
-   or recorded list, not proof of run-time behaviour. */
-export function dryRun(m: Manifest, bytes: Uint8Array, recorded: string[]): DryRunReport {
+   2. there is a recording: null is NO_RECORDING. An empty list means a recorded run with 0 touches;
+   3. every touch in the recording is declared in manifest.touches.
+   It cannot see a touch that the recording missed, or what the tool does with a resource once it has it.
+   It is a check on a recording, not proof of what the tool does after the install. */
+export function dryRun(m: Manifest, bytes: Uint8Array, recording: string[] | null): DryRunReport {
+  const recorded = recording ?? [];
   const declared = [...m.touches];
   const extra = recorded.filter((t) => !declared.includes(t));
   const commit = sha256Hex(JSON.stringify(["dryrun", m.sha256, [...recorded].sort()]));
   const note =
-    "compares a recorded touch list with manifest.touches and checks the bytes hash; it does not run the tool, so a run-time-only or unrecorded touch is not seen";
+    "compares a recording with manifest.touches and checks the bytes hash; a touch that the recording missed is not seen";
   if (sha256Hex(bytes) !== m.sha256) return { ok: false, code: "WRONG_BYTES", declared, recorded, extra, commit, note };
+  if (!recording) return { ok: false, code: "NO_RECORDING", declared, recorded, extra, commit, note };
   if (extra.length) return { ok: false, code: "TOUCH_NOT_DECLARED", declared, recorded, extra, commit, note };
   return { ok: true, code: "ok", declared, recorded, extra, commit, note };
 }
@@ -145,15 +153,27 @@ export function dryRun(m: Manifest, bytes: Uint8Array, recorded: string[]): DryR
 function copyInput(input: FlowInput): FlowInput | null {
   try {
     const { manifest, manifestSig, text } = input.listing;
-    if (!(input.bytes instanceof Uint8Array) || !Array.isArray(input.recordedTouches)) return null;
-    const own = { ...input, listing: { manifest: structuredClone(manifest), manifestSig, text }, bytes: new Uint8Array(input.bytes), recordedTouches: [...input.recordedTouches], approval: structuredClone(input.approval) };
+    if (!(input.bytes instanceof Uint8Array) || !(input.recordedTouches === null || Array.isArray(input.recordedTouches))) return null;
+    const own = { ...input, listing: { manifest: structuredClone(manifest), manifestSig, text }, bytes: new Uint8Array(input.bytes), recordedTouches: input.recordedTouches && [...input.recordedTouches], approval: structuredClone(input.approval) };
     return manifestOk(own.listing.manifest) ? own : null;
   } catch {
     return null; // a value that cannot be copied is not a manifest or an approval
   }
 }
 
-/** Runs the 5 steps in order and stops at the first refusal. No step runs the tool bytes. */
+/** Step 3. The bytes hash is checked before the tool runs. A failed run refuses, whatever list the caller recorded. */
+async function dryRunStep(input: FlowInput): Promise<DryRunReport> {
+  const { manifest: m } = input.listing;
+  const claimed = input.recordedTouches?.length ? input.recordedTouches : null;
+  const first = dryRun(m, input.bytes, claimed);
+  if (!input.sandbox || (!first.ok && first.code !== "NO_RECORDING")) return first;
+  const a = input.approval;
+  const yes = !!a && verifyApproval(a, input.approvalSig, input.ownerKey) && a.manifestHash === manifestHash(m) && input.now < a.expiry;
+  const run = await input.sandbox(input.bytes.slice(), yes ? [...m.touches] : []).catch(() => ({ ok: false, code: "NO_SANDBOX" }) as const); // a runner that throws proves no run
+  return run.ok ? dryRun(m, input.bytes, [...(claimed ?? []), ...run.touches]) : { ...first, ok: false, code: run.code };
+}
+
+/** Runs the 5 steps in order and stops at the first refusal. Only the sandbox in step 3 runs the tool. */
 export async function runFlow(given: FlowInput): Promise<FlowResult> {
   const log: LogRow[] = [];
   const stop = (step: Step, code: FlowCode): FlowResult => ({ ok: false, code, stoppedAt: step, installed: false, reservedUsd: 0, paidUsd: 0, log });
@@ -184,9 +204,9 @@ export async function runFlow(given: FlowInput): Promise<FlowResult> {
   }
   appendRow(log, "buy", true, "ok", buyCommit, input.now);
 
-  // 3 dry run — compare a recorded touch list with manifest.touches and check the bytes hash. The tool is not run.
-  const dr = dryRun(m, input.bytes, input.recordedTouches);
-  if (!dr.ok) {
+  // 3 dry run — check the bytes hash, run the tool in the sandbox if there is one, and compare the recording with manifest.touches.
+  const dr = await dryRunStep(input);
+  if (dr.code !== "ok") {
     appendRow(log, "dryrun", false, dr.code, dr.commit, input.now);
     return stop("dryrun", dr.code);
   }

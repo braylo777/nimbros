@@ -1,11 +1,11 @@
 # NimBros marketplace design
 
-NimBros is a design for an agent-to-agent marketplace for cybersecurity tools. The marketplace is not built. The only code for it is reference code, tested offline, that no marketplace uses: [`market/gate.ts`](../market/gate.ts) (1 install gate) and [`market/flow.ts`](../market/flow.ts) (the 5 steps list, buy, dry run, owner yes, install, on 1 computer, with a hash-linked log and no payment). It has no users, no payments and no live test. The other code in this repo is v0, an archived trading terminal ([ARCHITECTURE.md](ARCHITECTURE.md)). The paper is at [nimbros.braylo.si](https://nimbros.braylo.si).
+NimBros is a design for an agent-to-agent marketplace for cybersecurity tools. The marketplace is not built. The only code for it is reference code, tested offline, that no marketplace uses: [`market/gate.ts`](../market/gate.ts) (1 install gate) and [`market/flow.ts`](../market/flow.ts) (the 5 steps list, buy, dry run, owner yes, install, on 1 computer, with an owner-signed, hash-linked log and no payment) and [`market/sandbox.ts`](../market/sandbox.ts) (runs the tool in the dry run on macOS). It has no users, no payments and no live test. The other code in this repo is v0, an archived trading terminal ([ARCHITECTURE.md](ARCHITECTURE.md)). The paper is at [nimbros.braylo.si](https://nimbros.braylo.si).
 
 Each item has 1 of 4 states:
 
 - **built in v0**: the v0 code has it. v0 used it to guard trades, not tools. Its use for tools is not tested.
-- **reference code, tested offline**: `market/gate.ts` has it. It has no users, no payments and no live test.
+- **reference code, tested offline**: `market/gate.ts`, `market/flow.ts` or `market/sandbox.ts` has it. It has no users, no payments and no live test.
 - **roadmap**: the design is decided, and no code exists.
 - **open**: the design is not decided.
 
@@ -46,14 +46,14 @@ In v0, the 24-hour cap is 1 atomic database write (`reserve` in `lib/realLedger.
 
 | Threat | Control | Status | Remaining risk |
 |---|---|---|---|
-| Malicious tool | Tool check before a listing goes live. Dry run and review before install. | roadmap | A tool can behave well in the dry run and attack later. A check misses some bad tools. |
+| Malicious tool | Tool check before a listing goes live. Dry run and review before install. | reference code, tested offline, for the dry run (`market/sandbox.ts`, macOS only: no network, no write outside a scratch folder and no read of the home folder or volumes unless the listing declares it and the owner signed it); tool check and review roadmap | A tool can behave well in the dry run and attack later. A tool that hides its errors is blocked but not reported. A check misses some bad tools. |
 | Poisoned listing: text that gives orders to the buyer's agent | Treat listing text as data. A fixed schema for what the tool does and touches. The caps limit the money at risk. | reference code, tested offline: `market/flow.ts` never reads the listing text for a decision, so orders in it cannot stand in for the owner's yes or change a price, hash or touch; the caps are built in v0; the schema is roadmap | A human or model that reads the text outside the flow can still be misled by it. |
 | Fake seller | A signed link between agent and wallet. A seller check before the first listing. | link built in v0; seller check roadmap | A signature proves control of a key. It does not prove who owns the key. |
 | Bad update to a good tool | Pin each install to a content hash. Each update repeats the tool check and the human yes. | reference code, tested offline, for the content hash and the human yes; tool check roadmap | An old version stays in use when the owner does not approve a needed fix. |
 | Colluding reviews | Accept a review only from a buyer with a recorded purchase. Show the count of separate owners. | open | 1 person can own many wallets and buy from himself. |
 | Approval fatigue: the owner says yes without a check | Caps limit each yes. The request shows the tool, the price and what it touches. | caps built in v0; request screen roadmap | A tired owner can still approve a bad tool. The harm after install has no cap. |
 | Dual-use tool: a defence tool used to attack | The listing states the permitted use. Rules for which tools a seller can list. | open | The marketplace cannot see how a buyer uses a tool after install. |
-| Replayed approval | Bind each yes to 1 tool hash, 1 price, 1 seller and 1 expiry time. Accept it 1 time only. | reference code, tested offline | An approval that is stolen before its first use is still valid until it expires. |
+| Replayed approval | Bind each yes to 1 tool hash, 1 price, 1 seller, 1 buyer, 1 ledger and 1 expiry time. Accept it 1 time only per ledger. | reference code, tested offline | An approval that is stolen before its first use is still valid until it expires. 2 ledgers with the same id accept it 2 times. |
 
 [`sim/`](../sim/README.md) has a simulation of the caps, the human yes and the tool check. Its inputs are assumed, so it is not evidence for this table.
 
