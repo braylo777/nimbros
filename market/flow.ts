@@ -19,6 +19,7 @@ import {
 import type { Sandbox, SandboxRefusal } from "./sandbox.ts";
 
 /* flow.ts — the 5 steps that put 1 tool on 1 computer: list, buy, dry run, owner yes, install.
+   With a sandbox, 1 more step runs the tool between owner yes and install.
    Reference code, tested offline. No marketplace, no user and no payment use it, and the flow itself makes no network call.
 
    Every decision reuses market/gate.ts. list and owner-yes reuse the gate's signature checks; install
@@ -33,15 +34,17 @@ import type { Sandbox, SandboxRefusal } from "./sandbox.ts";
    they can neither stand in for the owner's signed yes nor change a price, a hash or a touch list.
 
    The dry run needs a recording of what the tool touches: a run in a sandbox (market/sandbox.ts), a list that the
-   caller recorded, or both. The sandbox run is the only step that runs the tool. It opens a declared touch only when
-   the owner already signed this manifest; without that yes it opens nothing.
+   caller recorded, or both. The sandbox run is the only step that runs the tool. It starts only after every refusal of
+   the gate is behind it and the ledger has claimed the yes, so a refused request runs the tool 0 times and parallel
+   requests with 1 yes run it 1 time. A run that fails has used up the yes: the reserve stays and a retry needs a new yes.
+   The kill switch and the expiry are read before the run, not again after it.
 
-   Each step appends 1 row to a hash-linked log (a hash chain). 1 full run leaves 5 tamper-evident rows;
+   Each step appends 1 row to a hash-linked log (a hash chain). 1 full run leaves 5 tamper-evident rows, or 6 with a sandbox;
    a run that stops early leaves 1 row per step up to the stop. A chain alone does not stop a cut or a rebuilt
    log, so the owner signs logHeadText (last hash + row count) after the run and verifyLog needs that signature.
    The flow never holds the owner's private key. A head signature proves 1 log, not that it is the newest log. */
 
-export type Step = "list" | "buy" | "dryrun" | "approve" | "install";
+export type Step = "list" | "buy" | "dryrun" | "approve" | "run" | "install";
 /** Every refusal the gate can give, plus the ones the flow adds: a buyer-quote mismatch, no recording, a refused sandbox run and a failed installer. */
 export type FlowCode = Refusal | SandboxRefusal | "WRONG_QUOTE" | "NO_RECORDING" | "INSTALL_FAILED";
 
@@ -59,7 +62,7 @@ export interface FlowInput {
   quoteCents: number; // the price the buyer agreed to, from what the buyer was shown
   bytes: Uint8Array; // the exact tool file to install
   recordedTouches: string[] | null; // a touch list that the caller recorded somewhere else. Null or empty: no recording, so the flow needs a sandbox
-  sandbox: Sandbox | null; // runs the tool in the dry run, for example macSandbox(). Null: the tool does not run and only recordedTouches is compared
+  sandbox: Sandbox | null; // runs the tool after the claim, for example macSandbox(). Null: the tool does not run and only recordedTouches is compared
   approval: Approval | null; // the owner's signed yes; null when there is none
   approvalSig: string;
   ownerKey: string; // from the owner's own settings, never from a seller or an agent
@@ -77,7 +80,7 @@ export interface FlowResult {
   stoppedAt: Step | null;
   installed: boolean;
   approvalHash?: string;
-  reservedUsd: number; // audit reservation against the cap; 0 unless the gate said ok. INSTALL_FAILED keeps it: the yes is used up, and a retry needs a new yes
+  reservedUsd: number; // audit reservation against the cap; 0 unless the gate said ok. A failed run and INSTALL_FAILED keep it: the yes is used up, and a retry needs a new yes
   error?: string; // the installer's message, only with INSTALL_FAILED
   paidUsd: 0; // the flow has no payment rail
   log: LogRow[];
@@ -93,6 +96,7 @@ export interface LogRow {
   prev: string; // the hash of the row before, so the rows form a chain
   hash: string;
 }
+const FIELDS = ["seq", "step", "ok", "code", "at", "commit", "prev", "hash"]; // every field of a row; the hash covers the first 7
 
 const GENESIS = "0".repeat(64);
 const rowHash = (prev: string, seq: number, step: Step, ok: boolean, code: string, at: number, commit: string): string =>
@@ -110,10 +114,11 @@ export const logHeadText = (log: LogRow[]): string => JSON.stringify(["nimbros-l
 /** True only if the rows are a whole chain, in order, with every hash intact, and the owner signed this head and this row count.
     ownerKey comes from the reader's own settings, never from the log. An empty log is false. */
 export function verifyLog(log: LogRow[], headSig: string, ownerKey: string): boolean {
-  if (!Array.isArray(log) || !log.length || !log.every(Boolean)) return false;
+  if (!Array.isArray(log) || !log.length || !log.every((r) => r && typeof r === "object")) return false;
   let prev = GENESIS;
   for (let i = 0; i < log.length; i++) {
     const r = log[i];
+    if (Reflect.ownKeys(r).some((k) => !FIELDS.includes(String(k)))) return false; // a field outside the hash proves nothing
     if (r.seq !== i + 1 || r.prev !== prev || r.hash !== rowHash(r.prev, r.seq, r.step, r.ok, r.code, r.at, r.commit)) return false;
     prev = r.hash;
   }
@@ -161,19 +166,17 @@ function copyInput(input: FlowInput): FlowInput | null {
   }
 }
 
-/** Step 3. The bytes hash is checked before the tool runs. A failed run refuses, whatever list the caller recorded. */
-async function dryRunStep(input: FlowInput): Promise<DryRunReport> {
-  const { manifest: m } = input.listing;
-  const claimed = input.recordedTouches?.length ? input.recordedTouches : null;
-  const first = dryRun(m, input.bytes, claimed);
-  if (!input.sandbox || (!first.ok && first.code !== "NO_RECORDING")) return first;
-  const a = input.approval;
-  const yes = !!a && verifyApproval(a, input.approvalSig, input.ownerKey) && a.manifestHash === manifestHash(m) && input.now < a.expiry;
-  const run = await input.sandbox(input.bytes.slice(), yes ? [...m.touches] : []).catch(() => ({ ok: false, code: "NO_SANDBOX" }) as const); // a runner that throws proves no run
-  return run.ok ? dryRun(m, input.bytes, [...(claimed ?? []), ...run.touches]) : { ...first, ok: false, code: run.code };
+/** Runs a copy of the bytes with the declared touches open and compares what was open with manifest.touches. */
+async function runOnce(sandbox: Sandbox, m: Manifest, bytes: Uint8Array): Promise<"ok" | FlowCode> {
+  try {
+    const run = await sandbox(bytes.slice(), [...m.touches]);
+    return run.ok ? dryRun(m, bytes, run.touches).code : run.code;
+  } catch {
+    return "NO_SANDBOX"; // a runner that throws proves no run
+  }
 }
 
-/** Runs the 5 steps in order and stops at the first refusal. Only the sandbox in step 3 runs the tool. */
+/** Runs the 5 steps in order and stops at the first refusal. Only the sandbox runs the tool, 1 time, after the gate has claimed the yes. */
 export async function runFlow(given: FlowInput): Promise<FlowResult> {
   const log: LogRow[] = [];
   const stop = (step: Step, code: FlowCode): FlowResult => ({ ok: false, code, stoppedAt: step, installed: false, reservedUsd: 0, paidUsd: 0, log });
@@ -204,8 +207,9 @@ export async function runFlow(given: FlowInput): Promise<FlowResult> {
   }
   appendRow(log, "buy", true, "ok", buyCommit, input.now);
 
-  // 3 dry run — check the bytes hash, run the tool in the sandbox if there is one, and compare the recording with manifest.touches.
-  const dr = await dryRunStep(input);
+  // 3 dry run — check the bytes hash and compare the caller's list with manifest.touches. The tool does not run here.
+  const claimed = input.recordedTouches?.length ? input.recordedTouches : null;
+  const dr = dryRun(m, input.bytes, claimed ?? (input.sandbox ? [] : null)); // with a sandbox, the recording comes from the run step
   if (dr.code !== "ok") {
     appendRow(log, "dryrun", false, dr.code, dr.commit, input.now);
     return stop("dryrun", dr.code);
@@ -220,7 +224,7 @@ export async function runFlow(given: FlowInput): Promise<FlowResult> {
   }
   appendRow(log, "approve", true, "ok", aCommit, input.now);
 
-  // 5 install — the gate binds the yes and reserves 1 time. Only an ok writes the bytes. No money moves.
+  // 5 install — the gate binds the yes and reserves 1 time. This write claims the yes. Only an ok runs the tool and writes the bytes. No money moves.
   const req: InstallRequest = {
     bytes: input.bytes,
     manifest: m,
@@ -240,6 +244,14 @@ export async function runFlow(given: FlowInput): Promise<FlowResult> {
     return stop("install", v.code);
   }
   const reservedUsd = m.priceCents / 100;
+
+  // The run — 1 time, after the claim. A failed run refuses, whatever list the caller recorded.
+  if (input.sandbox) {
+    const code = await runOnce(input.sandbox, m, input.bytes);
+    appendRow(log, "run", code === "ok", code, sha256Hex(JSON.stringify(["run", v.approvalHash, m.touches])), input.now);
+    if (code !== "ok") return { ...stop("run", code), approvalHash: v.approvalHash, reservedUsd };
+  }
+
   try {
     await input.install(m, input.bytes);
   } catch (e) {

@@ -5,6 +5,7 @@ import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
+import { spawn } from "node:child_process";
 import { approvalText, manifestHash, manifestText, sha256Hex, type Approval, type Manifest } from "./gate.ts";
 import { fileInstaller, runFlow } from "./flow.ts";
 import { macSandbox } from "./sandbox.ts";
@@ -138,7 +139,7 @@ test("sandbox: a tool that hides its errors is blocked but not reported (known l
   assert.deepEqual(await readdir(out), []); // blocked: 0 files
 });
 
-test("flow + sandbox: a clean tool installs; an undeclared write stops at the dry run with 0 files", mac, async () => {
+test("flow + sandbox: a clean tool installs; an undeclared write stops at the run with 0 files", mac, async () => {
   const top = await folder(),
     tools = `${top}/tools`,
     out = `${top}/out`;
@@ -146,11 +147,67 @@ test("flow + sandbox: a clean tool installs; an undeclared write stops at the dr
   await mkdir(out);
   const bad = await buy(`echo x > '${out}/a'`, ["network"], tools);
   assert.equal(bad.code, "TOUCH_NOT_DECLARED");
-  assert.equal(bad.stoppedAt, "dryrun");
-  assert.equal(bad.reservedUsd, 0);
+  assert.equal(bad.stoppedAt, "run");
+  assert.equal(bad.reservedUsd, 5); // the yes was claimed before the run
   assert.deepEqual([await readdir(tools), await readdir(out)], [[], []]);
   const good = await buy("echo scan", [], tools);
   assert.equal(good.code, "ok");
-  assert.equal(good.log.length, 5);
+  assert.equal(good.log.length, 6);
   assert.deepEqual(await readdir(tools), ["tool@1.0.0"]);
+});
+
+test("sandbox: no process environment is readable: not of the parent, a sibling or the tool itself", mac, async () => {
+  const out = await folder(),
+    canary = "canary-7f3a-not-a-real-secret";
+  const sibling = spawn(process.execPath, ["-e", "setTimeout(() => 0, 60000)"], { // not /bin/sleep: macOS hides the environment of its own programs
+     env: { NIMBROS_CANARY: canary } as unknown as NodeJS.ProcessEnv });
+  process.env.NIMBROS_CANARY = canary; // for children that copy it
+  const parent = spawn(process.execPath, ["--no-warnings", "--input-type=module", "-e", `const { macSandbox } = await import(${JSON.stringify(import.meta.url.replace("sandbox.test.ts", "sandbox.ts"))}); process.stdin.once("data", async (b) => { console.log(JSON.stringify(await macSandbox()(b, [process.argv[1]]))); process.exit(0); }); console.log("up");`, `write:${out}`], { stdio: ["pipe", "pipe", "inherit"] });
+  delete process.env.NIMBROS_CANARY;
+  try {
+    // KERN_PROCARGS2 (1, 49, pid) holds the arguments and the environment of a process.
+    const perl = `for my $p (@ARGV) { my $b = "\\0" x 262144; my $n = pack("Q", 262144); my $m = pack("iii", 1, 49, $p); my $r = syscall(202, $m, 3, $b, $n, 0, 0); print "$p $r ", ($b =~ /NIMBROS_CANARY/ ? "LEAK" : "none"), "\\n"; }`;
+    const body = [`/usr/bin/perl -e '${perl}' $PPID ${parent.pid} ${sibling.pid} $$ > '${out}/args' 2>/dev/null`, `/bin/ps -axEww > '${out}/ps' 2>/dev/null`, `/usr/bin/env > '${out}/env'`, `/usr/sbin/sysctl -a > '${out}/sysctl' 2>/dev/null`, "exit 0"].join("\n");
+    let said = "";
+    await new Promise<void>((end) => {
+      parent.stdout.setEncoding("utf8").on("data", (d: string) => {
+        if (!said) parent.stdin.write(script(body));
+        said += d;
+      });
+      parent.on("close", () => end());
+    });
+    assert.match(said, /"ok":true/);
+    const args = await readFile(`${out}/args`, "utf8");
+    assert.equal(args.trim().split("\n").length, 4, args); // the probe itself ran for 4 processes
+    assert.doesNotMatch(args, /LEAK/);
+    for (const f of ["ps", "env", "sysctl"]) assert.doesNotMatch(await readFile(`${out}/${f}`, "utf8"), /canary/i, f);
+  } finally {
+    sibling.kill();
+    parent.kill();
+  }
+});
+
+test("sandbox: \"network\" does not let a tool listen; \"listen\" does", mac, async () => {
+  const body = `/usr/bin/perl -MIO::Socket::INET -e 'exit(IO::Socket::INET->new(LocalAddr => "127.0.0.1", LocalPort => 0, Listen => 1) ? 0 : 3)'`;
+  assert.equal((await macSandbox()(script(body), [])).ok, false);
+  assert.equal((await macSandbox()(script(body), ["network"])).ok, false);
+  assert.deepEqual(await macSandbox()(script(body), ["listen"]), { ok: true, touches: ["listen"] });
+});
+
+test("sandbox: a child that asks for a new session or group does not live or write after the run", mac, async () => {
+  for (const call of ["POSIX::setsid()", "POSIX::setpgid(0, 0)", "syscall(147)"]) {
+    const out = await folder();
+    const perl = `use POSIX; exit 0 if fork; ${call}; exit 0 if fork; open(F, ">", "${out}/pid"); print F $$; close F; sleep 3; open(F, ">", "${out}/late"); close F; sleep 60;`;
+    const r = await macSandbox()(script(`/usr/bin/perl -e '${perl}' 2>/dev/null\nwhile [ ! -s '${out}/pid' ]; do sleep 0.1; done\nexit 0`), [`write:${out}`]);
+    assert.equal(r.ok, true, call); // the parent ends well while the child still sleeps
+    const pid = Number(await readFile(`${out}/pid`, "utf8"));
+    await new Promise((w) => setTimeout(w, 4000));
+    assert.throws(() => process.kill(pid, 0), { code: "ESRCH" }, `${call}: ${pid} is alive`);
+    assert.deepEqual(await readdir(out), ["pid"], call);
+  }
+});
+
+test("sandbox: posix_spawn is closed, because it can start a child in a new session", mac, async () => {
+  assert.equal((await macSandbox()(script("echo a | /usr/bin/xargs /bin/echo"), [])).ok, false); // xargs starts its program with posix_spawn
+  assert.equal((await macSandbox()(script("echo a | /usr/bin/sort"), [])).ok, true); // the shell uses fork
 });

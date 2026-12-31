@@ -32,6 +32,16 @@ function sink() {
   return { files, install };
 }
 
+/** A stand-in sandbox that counts how often the tool would run, and with which touches open. */
+function counting() {
+  const ran: string[][] = [];
+  const run: Sandbox = async (_bytes, open) => {
+    ran.push([...open]);
+    return { ok: true, touches: [...open] };
+  };
+  return { ran, run };
+}
+
 type Opt = { m?: Partial<Manifest>; a?: Partial<Approval> | null; r?: Partial<FlowInput>; sellerPriv?: KeyObject; ownerPriv?: KeyObject; text?: string };
 /** An honest 5-step purchase of a $5 tool. Each `o` field changes one input BEFORE it is signed. */
 function input(ledger: Pick<Ledger, "reserve">, s: ReturnType<typeof sink>, o: Opt = {}): FlowInput {
@@ -337,27 +347,104 @@ test("no recording: null or an empty claim without a sandbox run gives NO_RECORD
   assert.equal(dryRun(input(memoryLedger(), sink()).listing.manifest, tool, null).code, "NO_RECORDING");
 });
 
-test("a sandbox run is the recording; its refusal stops the flow, and wrong bytes never run", async () => {
-  const ran: string[][] = [];
-  const clean: Sandbox = async (_bytes, open) => {
-    ran.push([...open]);
-    return { ok: true, touches: [...open] };
-  };
-  const s = sink();
-  assert.equal((await runFlow(input(memoryLedger(), s, { r: { recordedTouches: null, sandbox: clean } }))).code, "ok");
-  assert.deepEqual(ran, [["network"]]); // the owner signed this manifest, so its touch is open
-  assert.equal((await runFlow(input(memoryLedger(), sink(), { a: null, r: { recordedTouches: null, sandbox: clean } }))).code, "BAD_APPROVAL_SIG");
-  assert.equal((await runFlow(input(memoryLedger(), sink(), { r: { now: NOW + 60_000, sandbox: clean } }))).code, "EXPIRED");
-  assert.deepEqual(ran, [["network"], [], []]); // no valid yes: nothing is open
-  assert.equal((await runFlow(input(memoryLedger(), sink(), { r: { bytes: Buffer.from("other"), sandbox: clean } }))).code, "WRONG_BYTES");
-  assert.equal(ran.length, 3);
-  for (const code of ["NO_SANDBOX", "TOOL_FAILED", "TOOL_TIMEOUT", "TOUCH_NOT_DECLARED"] as const) {
-    const n = sink();
-    const r = await runFlow(input(memoryLedger(), n, { r: { sandbox: async () => ({ ok: false, code }) } })); // a claimed list cannot replace a failed run
-    assert.equal(r.code, code);
-    assert.equal(r.log.length, 3);
-    assert.equal(n.files.length, 0);
+test("the tool runs 1 time on the good path, with its declared touches, and a run adds 1 log row", async () => {
+  const box = counting(),
+    s = sink();
+  const r = await runFlow(input(memoryLedger(), s, { r: { recordedTouches: null, sandbox: box.run } }));
+  assert.equal(r.code, "ok");
+  assert.deepEqual(box.ran, [["network"]]);
+  assert.deepEqual(
+    r.log.map((x) => x.step),
+    ["list", "buy", "dryrun", "approve", "run", "install"],
+  );
+  assert.ok(verifyLog(r.log, headSig(r.log), owner.pub));
+  assert.equal(s.files.length, 1);
+});
+
+test("the tool runs 0 times for each refusal", async () => {
+  const off = newD1();
+  await off.prepare("INSERT INTO blobs (k, v) VALUES ('killswitch', '1')").run();
+  const used = memoryLedger();
+  assert.equal((await runFlow(input(used, sink()))).code, "ok"); // this yes is now used
+  const mem = memoryLedger;
+  const cases: [string, Pick<Ledger, "reserve">, Opt][] = [
+    ["NOT_RESERVED", used, {}],
+    ["NOT_RESERVED", d1Ledger(off), {}], // the kill switch is on
+    ["NOT_RESERVED", mem(), { r: { dailyUsd: 0 } }],
+    ["NOT_RESERVED", mem(), { r: { dailyUsd: 4.99 } }],
+    ["NOT_RESERVED", { reserve: () => Promise.reject(new Error("down")) }, {}],
+    ["WRONG_BUYER", mem(), { a: { buyer: "agent-2" } }],
+    ["WRONG_LEDGER", mem(), { r: { ledgerId: "ledger-2" } }],
+    ["WRONG_PRICE", mem(), { a: { priceCents: 1 } }],
+    ["WRONG_SELLER", mem(), { a: { seller: stranger.pub } }],
+    ["WRONG_MANIFEST", mem(), { a: { manifestHash: "0".repeat(64) } }],
+    ["EXPIRED", mem(), { r: { now: NOW + 60_000 } }],
+    ["BAD_APPROVAL_SIG", mem(), { a: null }],
+    ["BAD_APPROVAL_SIG", mem(), { ownerPriv: stranger.priv }],
+    ["BAD_MANIFEST_SIG", mem(), { sellerPriv: stranger.priv }],
+    ["BAD_NAME", mem(), { m: { name: "../x" } }],
+    ["WRONG_QUOTE", mem(), { r: { quoteCents: 1 } }],
+    ["WRONG_BYTES", mem(), { r: { bytes: Buffer.from("other") } }],
+    ["TOUCH_NOT_DECLARED", mem(), { r: { recordedTouches: ["disk"] } }],
+  ];
+  for (const [want, ledger, o] of cases) {
+    const box = counting(),
+      s = sink();
+    const r = await runFlow(input(ledger, s, { ...o, r: { sandbox: box.run, ...o.r } }));
+    assert.equal(r.code, want);
+    assert.equal(box.ran.length, 0, `${want}: the tool ran`);
+    assert.equal(r.reservedUsd, 0);
+    assert.equal(s.files.length, 0);
   }
-  const broken = await runFlow(input(memoryLedger(), sink(), { r: { sandbox: () => Promise.reject(new Error("x")) } }));
-  assert.equal(broken.code, "NO_SANDBOX");
+});
+
+test("20 parallel flows with 1 yes run the tool 1 time and install 1 time", async () => {
+  for (const l of [memoryLedger(), d1Ledger(newD1())]) {
+    const box = counting(),
+      s = sink();
+    const all = await Promise.all(Array.from({ length: 20 }, () => runFlow(input(l, s, { r: { sandbox: box.run } }))));
+    assert.equal(all.filter((r) => r.ok).length, 1);
+    assert.equal(box.ran.length, 1);
+    assert.equal(s.files.length, 1);
+    assert.equal(await l.spentUsd(BUYER, 0), 5);
+  }
+});
+
+test("a refused run stops the flow: 0 installed, and the used yes keeps its $5 under the cap", async () => {
+  const refuse =
+    (code: "NO_SANDBOX" | "TOOL_FAILED" | "TOOL_TIMEOUT" | "TOUCH_NOT_DECLARED"): Sandbox =>
+    async () => ({ ok: false, code });
+  const cases: [string, Sandbox][] = [
+    ["NO_SANDBOX", refuse("NO_SANDBOX")],
+    ["TOOL_FAILED", refuse("TOOL_FAILED")],
+    ["TOOL_TIMEOUT", refuse("TOOL_TIMEOUT")],
+    ["TOUCH_NOT_DECLARED", refuse("TOUCH_NOT_DECLARED")],
+    ["TOUCH_NOT_DECLARED", async () => ({ ok: true, touches: ["disk"] })],
+    ["NO_SANDBOX", () => Promise.reject(new Error("x"))],
+    [
+      "NO_SANDBOX",
+      () => {
+        throw new Error("x");
+      },
+    ],
+  ];
+  for (const [want, sandbox] of cases) {
+    const l = memoryLedger(),
+      s = sink();
+    const r = await runFlow(input(l, s, { r: { sandbox } })); // a claimed list cannot replace a failed run
+    assert.equal(r.code, want);
+    assert.equal(r.stoppedAt, "run");
+    assert.equal(r.log.length, 5);
+    assert.equal(s.files.length, 0);
+    assert.equal(r.reservedUsd, 5);
+    assert.equal(await l.spentUsd(BUYER, 0), 5);
+  }
+});
+
+test("verifyLog: a row with a field that is not in the hash is false", async () => {
+  const { log } = await runFlow(input(memoryLedger(), sink()));
+  const add = (o: object) => log.map((x, i) => (i === 2 ? { ...x, ...o } : x));
+  assert.equal(verifyLog(add({ note: "approved by the owner" }), headSig(log), owner.pub), false);
+  assert.equal(verifyLog(add({ [Symbol("note")]: 1 }), headSig(log), owner.pub), false);
+  assert.equal(verifyLog(add({}), headSig(log), owner.pub), true);
 });
