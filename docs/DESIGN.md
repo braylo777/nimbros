@@ -25,7 +25,7 @@ Each item has 1 of 4 states:
 | BUY | The owner's agent asks a seller agent for a tool. | Allowlist, 2 caps, kill switch, human yes | roadmap; v0 has each gate except the human yes |
 | SELL | A seller agent lists a tool. The listing states what the tool does and what it touches. | Seller check, tool check | roadmap |
 | BUILD | A seller agent builds a tool to order against a fixed interface. | The BUY gates, then the tool check | roadmap |
-| INSTALL | The owner's agent installs the tool after a dry run, after the owner says yes and, on macOS, after 1 run in a sandbox. | Dry run, human yes, kill switch | reference code, tested offline (`market/flow.ts`); kill switch built in v0 |
+| INSTALL | The owner's agent installs the tool after a dry run, after the owner says yes and, on macOS, after 1 run in a sandbox. | Dry run, human yes, kill switch (read before the run) | reference code, tested offline (`market/flow.ts`); kill switch built in v0 |
 
 ## Money
 

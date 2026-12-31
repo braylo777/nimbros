@@ -50,7 +50,7 @@ npx wrangler pages deploy out --project-name x-nimbros-si --branch <branch>
 
 ## Example: a 5-step install check (2026-12-26)
 - **Result:** [market/flow.ts](market/flow.ts) stops 10 of 10 test attacks and moves $0. On macOS, [market/sandbox.ts](market/sandbox.ts) runs the package 1 time, after the owner's yes is claimed and before the install, and blocks network use, writes and home or volume reads that the listing does not declare. The repo has 758 passing tests.
-- **Limit:** there is no marketplace, no user and no payment yet. A package that hides its errors is blocked but not reported, and a package can behave well in that run and attack later.
+- **Limit:** there is no marketplace, no user and no payment yet. A package that hides its errors is blocked but not reported, and a package can behave well in that run and attack later. The kill switch and the expiry are read before the run, not after it, so a stop during the run (10 s at most) does not stop that install. A failed run uses up the yes. A package that starts other programs with `posix_spawn` is refused. The sandbox hides file contents, not file names or sizes.
 - **Next target:** report each blocked touch from the system, not from the package's own error text.
 
 ## Docs, tests, stats
