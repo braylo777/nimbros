@@ -7,6 +7,7 @@ import {
   manifestOk,
   plainName,
   sha256Hex,
+  signed,
   verifyApproval,
   verifyManifest,
   type Approval,
@@ -20,8 +21,8 @@ import {
    Reference code, tested offline. No marketplace, no users, no network and no payment use it.
 
    Every decision reuses market/gate.ts. list and owner-yes reuse the gate's signature checks; install
-   calls approveInstall, which binds the owner's yes to 1 manifest hash, 1 price, 1 seller, 1 buyer and
-   1 expiry and reserves against the 24-hour cap 1 time. A step the gate refuses stops the flow, so a
+   calls approveInstall, which binds the owner's yes to 1 manifest hash, 1 price, 1 seller, 1 buyer,
+   1 ledger and 1 expiry and reserves against the 24-hour cap 1 time. A step the gate refuses stops the flow, so a
    refused step never reaches install and installs nothing.
 
    The flow moves no money. approveInstall writes 1 'reserve' audit row that holds a place under the cap;
@@ -31,7 +32,9 @@ import {
    they can neither stand in for the owner's signed yes nor change a price, a hash or a touch list.
 
    Each step appends 1 row to a hash-linked log (a hash chain). 1 full run leaves 5 tamper-evident rows;
-   a run that stops early leaves 1 row per step up to the stop. verifyLog re-checks the chain. */
+   a run that stops early leaves 1 row per step up to the stop. A chain alone does not stop a cut or a rebuilt
+   log, so the owner signs logHeadText (last hash + row count) after the run and verifyLog needs that signature.
+   The flow never holds the owner's private key. A head signature proves 1 log, not that it is the newest log. */
 
 export type Step = "list" | "buy" | "dryrun" | "approve" | "install";
 /** Every refusal the gate can give, plus the ones the flow adds: a buyer-quote mismatch, an undeclared touch and a failed installer. */
@@ -58,6 +61,7 @@ export interface FlowInput {
   now: number;
   dailyUsd: number;
   ledger: InstallRequest["ledger"];
+  ledgerId: string; // the owner's name for this ledger, from the owner's own settings
   install: Installer;
 }
 
@@ -94,15 +98,20 @@ function appendRow(log: LogRow[], step: Step, ok: boolean, code: string, commit:
   log.push({ seq, step, ok, code, at, commit, prev, hash: rowHash(prev, seq, step, ok, code, at, commit) });
 }
 
-/** True only if the rows are a whole chain, in order, with every hash intact. 1 changed byte breaks it. */
-export function verifyLog(log: LogRow[]): boolean {
+/** The text the owner signs after a run: the row count and the hash of the last row. */
+export const logHeadText = (log: LogRow[]): string => JSON.stringify(["nimbros-log-v1", log.length, log.length ? log[log.length - 1].hash : GENESIS]);
+
+/** True only if the rows are a whole chain, in order, with every hash intact, and the owner signed this head and this row count.
+    ownerKey comes from the reader's own settings, never from the log. An empty log is false. */
+export function verifyLog(log: LogRow[], headSig: string, ownerKey: string): boolean {
+  if (!Array.isArray(log) || !log.length || !log.every(Boolean)) return false;
   let prev = GENESIS;
   for (let i = 0; i < log.length; i++) {
     const r = log[i];
     if (r.seq !== i + 1 || r.prev !== prev || r.hash !== rowHash(r.prev, r.seq, r.step, r.ok, r.code, r.at, r.commit)) return false;
     prev = r.hash;
   }
-  return true;
+  return signed(logHeadText(log), headSig, ownerKey);
 }
 
 export interface DryRunReport {
@@ -203,6 +212,7 @@ export async function runFlow(given: FlowInput): Promise<FlowResult> {
     now: input.now,
     dailyUsd: input.dailyUsd,
     ledger: input.ledger,
+    ledgerId: input.ledgerId,
   };
   const v = await approveInstall(req).catch((): Verdict => ({ ok: false, code: "NOT_RESERVED" })); // a ledger that throws proves no reservation
   if (!v.ok) {

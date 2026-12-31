@@ -5,7 +5,7 @@ import { approvalHash, approvalText, approveInstall, manifestHash, manifestText,
 import { d1Ledger, memoryLedger, type Ledger } from "../lib/realLedger.ts";
 import { newD1 } from "../tests/d1shim.ts";
 
-const NOW = 1_800_000_000_000, BUYER = "agent-1";
+const NOW = 1_800_000_000_000, BUYER = "agent-1", LEDGER = "ledger-1";
 const keys = () => { const k = generateKeyPairSync("ed25519"); return { priv: k.privateKey, pub: k.publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("hex") }; };
 const seller = keys(), owner = keys(), stranger = keys();
 const sig = (text: string, k: KeyObject) => sign(null, Buffer.from(text), k).toString("hex");
@@ -14,8 +14,8 @@ const tool = Buffer.from("#!/bin/sh\necho scan\n");
 /** An honest request for a $5 tool. `m` and `a` change a field BEFORE it is signed. */
 function request(ledger: Pick<Ledger, "reserve">, o: { m?: Partial<Manifest>; a?: Partial<Approval>; r?: Partial<InstallRequest> } = {}): InstallRequest {
   const manifest: Manifest = { name: "port-scan", version: "1.0.0", sha256: sha256Hex(tool), touches: ["network"], priceCents: 500, seller: seller.pub, ...o.m };
-  const approval: Approval = { manifestHash: manifestHash(manifest), priceCents: manifest.priceCents, seller: manifest.seller, buyer: BUYER, expiry: NOW + 60_000, nonce: "n1", ...o.a };
-  return { bytes: tool, manifest, manifestSig: sig(manifestText(manifest), seller.priv), approval, approvalSig: sig(approvalText(approval), owner.priv), ownerKey: owner.pub, buyer: BUYER, now: NOW, dailyUsd: 75, ledger, ...o.r };
+  const approval: Approval = { manifestHash: manifestHash(manifest), priceCents: manifest.priceCents, seller: manifest.seller, buyer: BUYER, expiry: NOW + 60_000, nonce: "n1", ledgerId: LEDGER, ...o.a };
+  return { bytes: tool, manifest, manifestSig: sig(manifestText(manifest), seller.priv), approval, approvalSig: sig(approvalText(approval), owner.priv), ownerKey: owner.pub, buyer: BUYER, now: NOW, dailyUsd: 75, ledger, ledgerId: LEDGER, ...o.r };
 }
 const listing = (r: InstallRequest) => ({ manifest: r.manifest, manifestSig: r.manifestSig });
 const code = (v: Verdict) => (v.ok ? "ok" : v.code);
@@ -111,4 +111,14 @@ test("gate: a name that is not a plain file name is refused before the reserve",
   const l = memoryLedger();
   assert.equal(code(await approveInstall(request(l, { m: { name: "../x" } }))), "BAD_NAME");
   assert.equal(await l.spentUsd(BUYER, 0), 0);
+});
+
+test("gate: ledger 2 refuses a yes for ledger 1, and a v1 signature is refused", async () => {
+  const two = memoryLedger(), g = request(two);
+  assert.equal(code(await approveInstall({ ...g, ledgerId: "ledger-2" })), "WRONG_LEDGER");
+  assert.equal(code(await approveInstall({ ...g, approval: { ...g.approval, ledgerId: "ledger-2" }, ledgerId: "ledger-2" })), "BAD_APPROVAL_SIG");
+  const a = g.approval, v1 = JSON.stringify(["nimbros-approval-v1", a.manifestHash, a.priceCents, a.seller, a.buyer, a.expiry, a.nonce]);
+  assert.equal(code(await approveInstall({ ...g, approvalSig: sig(v1, owner.priv) })), "BAD_APPROVAL_SIG");
+  assert.equal(await two.spentUsd(BUYER, 0), 0);
+  assert.equal(code(await approveInstall(g)), "ok");
 });

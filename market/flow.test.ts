@@ -2,12 +2,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign, type KeyObject } from "node:crypto";
 import { approvalText, manifestHash, manifestText, sha256Hex, type Approval, type Manifest } from "./gate.ts";
-import { dryRun, fileInstaller, runFlow, verifyLog, type FlowInput, type Installer } from "./flow.ts";
+import { dryRun, fileInstaller, runFlow, verifyLog, type FlowInput, type Installer, type LogRow } from "./flow.ts";
 import { d1Ledger, memoryLedger, type Ledger } from "../lib/realLedger.ts";
 import { newD1 } from "../tests/d1shim.ts";
 
 const NOW = 1_800_000_000_000,
-  BUYER = "agent-1";
+  BUYER = "agent-1",
+  LEDGER = "ledger-1";
 const keys = () => {
   const k = generateKeyPairSync("ed25519");
   return { priv: k.privateKey, pub: k.publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("hex") };
@@ -17,6 +18,9 @@ const seller = keys(),
   stranger = keys();
 const sgn = (t: string, k: KeyObject) => sign(null, Buffer.from(t), k).toString("hex");
 const tool = Buffer.from("#!/bin/sh\necho scan\n");
+
+/** The owner's signature on the last hash and the row count, written out here so the test also fixes the signed text. */
+const headSig = (log: LogRow[], k: KeyObject = owner.priv) => sgn(JSON.stringify(["nimbros-log-v1", log.length, log.at(-1)?.hash ?? "0".repeat(64)]), k);
 
 /** Collects what the installer was asked to write, so a test can assert nothing was installed. */
 function sink() {
@@ -33,7 +37,7 @@ function input(ledger: Pick<Ledger, "reserve">, s: ReturnType<typeof sink>, o: O
   const manifest: Manifest = { name: "port-scan", version: "1.0.0", sha256: sha256Hex(tool), touches: ["network"], priceCents: 500, seller: seller.pub, ...o.m };
   const manifestSig = sgn(manifestText(manifest), o.sellerPriv ?? seller.priv);
   const approval: Approval | null =
-    o.a === null ? null : { manifestHash: manifestHash(manifest), priceCents: manifest.priceCents, seller: manifest.seller, buyer: BUYER, expiry: NOW + 60_000, nonce: "n1", ...o.a };
+    o.a === null ? null : { manifestHash: manifestHash(manifest), priceCents: manifest.priceCents, seller: manifest.seller, buyer: BUYER, expiry: NOW + 60_000, nonce: "n1", ledgerId: LEDGER, ...o.a };
   const approvalSig = approval ? sgn(approvalText(approval), o.ownerPriv ?? owner.priv) : "";
   return {
     listing: { manifest, manifestSig, text: o.text ?? "a port scanner" },
@@ -47,6 +51,7 @@ function input(ledger: Pick<Ledger, "reserve">, s: ReturnType<typeof sink>, o: O
     now: NOW,
     dailyUsd: 75,
     ledger,
+    ledgerId: LEDGER,
     install: s.install,
     ...o.r,
   };
@@ -65,9 +70,9 @@ test("flow good path: 1 honest tool goes through 5 of 5 steps, 5 hash-linked log
   );
   assert.equal(r.log.length, 5);
   assert.ok(r.log.every((x) => x.ok));
-  assert.ok(verifyLog(r.log)); // the chain is whole
+  assert.ok(verifyLog(r.log, headSig(r.log), owner.pub)); // the chain is whole and the owner signed its head
   const tampered = r.log.map((x, i) => (i === 2 ? { ...x, code: "nope" } : x));
-  assert.equal(verifyLog(tampered), false); // 1 changed row breaks the chain
+  assert.equal(verifyLog(tampered, headSig(r.log), owner.pub), false); // 1 changed row breaks the chain
   assert.equal(r.paidUsd, 0); // the flow has no payment rail
   assert.equal(r.reservedUsd, 5); // audit reservation only, not a transfer
   assert.equal(await l.spentUsd(BUYER, 0), 5);
@@ -266,4 +271,31 @@ test("input with a wrong shape is refused with BAD_INPUT and never throws", asyn
   }
   assert.equal(await l.spentUsd(BUYER, 0), 0);
   assert.equal(s.files.length, 0);
+});
+
+test("verifyLog: an empty, a cut and a rebuilt log are false, and only the owner's key signs a head", async () => {
+  const { log } = await runFlow(input(memoryLedger(), sink()));
+  const head = headSig(log);
+  assert.equal(verifyLog(log, head, owner.pub), true);
+  assert.equal(verifyLog([], headSig([]), owner.pub), false); // empty: false also with a good signature
+  assert.equal(verifyLog([], head, owner.pub), false);
+  assert.equal(verifyLog(log.slice(0, 4), head, owner.pub), false); // cut at the end
+  assert.equal(verifyLog(log.slice(1), head, owner.pub), false); // cut at the start
+  const { log: rebuilt } = await runFlow(input(memoryLedger(), sink(), { a: { nonce: "n2" } })); // a whole chain of 5 rows with other data
+  assert.equal(rebuilt.length, 5);
+  assert.equal(verifyLog(rebuilt, head, owner.pub), false);
+  assert.equal(verifyLog(rebuilt, headSig(rebuilt, stranger.priv), owner.pub), false);
+  assert.equal(verifyLog(log, "", owner.pub), false);
+  assert.equal(verifyLog([null as never], head, owner.pub), false);
+});
+
+test("1 yes works on 1 ledger only: a second ledger gives WRONG_LEDGER and reserves $0", async () => {
+  const one = memoryLedger(),
+    two = memoryLedger(),
+    s = sink();
+  assert.equal((await runFlow(input(one, s))).code, "ok");
+  const r = await runFlow(input(two, s, { r: { ledgerId: "ledger-2" } }));
+  assert.equal(r.code, "WRONG_LEDGER");
+  assert.equal(await two.spentUsd(BUYER, 0), 0);
+  assert.equal(s.files.length, 1);
 });
